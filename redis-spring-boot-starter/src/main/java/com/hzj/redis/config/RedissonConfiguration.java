@@ -22,12 +22,11 @@ import org.springframework.context.annotation.Bean;
  * </p>
  * <p>
  * Redisson 在启动时会立即与 Redis 建立连接，因此本配置默认关闭，只有显式配置
- * {@code spring.redis.redisson.enable=true} 时才生效。使用方也可自行注册
  * {@link RedissonClient} Bean 覆盖默认装配结果。
  * </p>
  */
 @AutoConfiguration
-@ConditionalOnProperty(prefix = "spring.redis.redisson", name = "enable", havingValue = "true")
+@ConditionalOnProperty(prefix = "application.redisson", name = "enable", havingValue = "true")
 @EnableConfigurationProperties(RedissonProperties.class)
 public class RedissonConfiguration {
 

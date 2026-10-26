@@ -10,17 +10,10 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Redisson 配置属性。
- * <p>
- * 与 Spring Boot 自带的 Redis 连接配置（{@code spring.data.redis.*}）相互独立：
- * 前者供 {@code RedisTemplate} 使用，本类只服务于 {@link org.redisson.api.RedissonClient}
- * 及其上的分布式锁、延迟队列能力。
- * </p>
- * <p>
- * 由本类直接装配 RedissonClient Bean，不再提供动态配置提供者与运行期刷新能力。
  * </p>
  */
 @Data
-@ConfigurationProperties(prefix = "spring.redis.redisson")
+@ConfigurationProperties(prefix = "application.redisson")
 public class RedissonProperties {
 
     // ------------------------------------------------------------------
@@ -29,9 +22,6 @@ public class RedissonProperties {
 
     /**
      * 是否启用 Redisson 自动装配，默认 false。
-     * <p>Redisson 在启动时会立即与 Redis 建立连接，因此默认不装配；只有显式配置
-     * {@code spring.redis.redisson.enable=true} 时才装配 RedissonClient 及其上的
-     * 分布式锁、缓存与延迟队列能力。</p>
      */
     private boolean enable = false;
 
