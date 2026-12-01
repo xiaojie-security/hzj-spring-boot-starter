@@ -10,5 +10,8 @@ public enum ElasticsearchQueryType {
     EXISTS,
     IDS,
     QUERY_STRING,
-    BOOL
+    BOOL,
+    RANGE,
+    NESTED,
+    MULTI_MATCH
 }

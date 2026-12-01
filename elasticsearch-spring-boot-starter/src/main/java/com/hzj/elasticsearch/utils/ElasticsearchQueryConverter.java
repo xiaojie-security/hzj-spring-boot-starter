@@ -2,6 +2,7 @@ package com.hzj.elasticsearch.utils;
 
 import co.elastic.clients.elasticsearch._types.FieldValue;
 import co.elastic.clients.elasticsearch._types.Refresh;
+import co.elastic.clients.json.JsonData;
 import co.elastic.clients.elasticsearch._types.query_dsl.Query;
 import com.hzj.elasticsearch.core.document.entity.ElasticsearchQuery;
 import com.hzj.elasticsearch.core.enums.ElasticsearchRefreshPolicy;
@@ -49,6 +50,25 @@ public final class ElasticsearchQueryConverter {
                     .filter(convertList(source.getFilter()))
                     .should(convertList(source.getShould()))
                     .mustNot(convertList(source.getMustNot()))));
+            case RANGE -> Query.of(query -> query.range(range -> range.untyped(untyped -> {
+                untyped.field(requireText(source.getField(), "range 查询字段不能为空"));
+                if (source.getGte() != null) {
+                    untyped.gte(JsonData.of(source.getGte()));
+                }
+                if (source.getLte() != null) {
+                    untyped.lte(JsonData.of(source.getLte()));
+                }
+                if (source.getGte() == null && source.getLte() == null) {
+                    throw new IllegalArgumentException("range 查询至少需要一个边界");
+                }
+                return untyped;
+            })));
+            case NESTED -> Query.of(query -> query.nested(nested -> nested
+                    .path(requireText(source.getPath(), "nested 查询路径不能为空"))
+                    .query(convert(Objects.requireNonNull(source.getNestedQuery(), "nested 查询条件不能为空")))));
+            case MULTI_MATCH -> Query.of(query -> query.multiMatch(multiMatch -> multiMatch
+                    .fields(requireFields(source.getFields()))
+                    .query(requireText(source.getQueryString(), "multi_match 查询内容不能为空"))));
         };
     }
 
@@ -93,5 +113,12 @@ public final class ElasticsearchQueryConverter {
             throw new IllegalArgumentException(message);
         }
         return value;
+    }
+
+    private static List<String> requireFields(List<String> fields) {
+        if (fields == null || fields.isEmpty()) {
+            throw new IllegalArgumentException("multi_match 查询字段不能为空");
+        }
+        return fields.stream().map(field -> requireText(field, "multi_match 查询字段不能为空")).toList();
     }
 }

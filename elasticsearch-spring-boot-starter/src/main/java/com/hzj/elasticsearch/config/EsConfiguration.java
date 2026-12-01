@@ -9,10 +9,10 @@ import com.hzj.elasticsearch.core.document.impl.DefaultElasticsearchDocumentServ
 import com.hzj.elasticsearch.core.index.ElasticsearchIndexService;
 import com.hzj.elasticsearch.core.index.impl.DefaultElasticsearchIndexService;
 import com.hzj.elasticsearch.properties.ElasticsearchProperties;
-import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 
 /**
  * Elasticsearch 客户端自动配置。
@@ -21,7 +21,7 @@ import org.springframework.context.annotation.Bean;
  * 也不保留运行期动态刷新能力。使用方可通过自行注册 {@link ElasticsearchClient} Bean
  * 覆盖默认装配结果。</p>
  */
-@AutoConfiguration
+@Configuration
 @EnableConfigurationProperties(ElasticsearchProperties.class)
 public class EsConfiguration {
 

@@ -46,6 +46,32 @@ public class ElasticsearchQuery {
     private String queryString;
 
     /**
+     * 多字段全文查询使用的字段列表。
+     */
+    @Builder.Default
+    private List<String> fields = Collections.emptyList();
+
+    /**
+     * 范围查询的包含下界；为空时不设置下界。
+     */
+    private Object gte;
+
+    /**
+     * 范围查询的包含上界；为空时不设置上界。
+     */
+    private Object lte;
+
+    /**
+     * nested 查询路径。
+     */
+    private String path;
+
+    /**
+     * nested 查询内部条件。
+     */
+    private ElasticsearchQuery nestedQuery;
+
+    /**
      * bool must 子查询。
      */
     @Builder.Default
@@ -98,6 +124,46 @@ public class ElasticsearchQuery {
      */
     public static ElasticsearchQuery match(String field, Object value) {
         return ElasticsearchQuery.builder().type(ElasticsearchQueryType.MATCH).field(field).value(value).build();
+    }
+
+    /**
+     * 创建包含端点的范围查询。
+     *
+     * @param field 查询字段
+     * @param gte 包含下界，为空时不限制下界
+     * @param lte 包含上界，为空时不限制上界
+     * @return 查询条件
+     */
+    public static ElasticsearchQuery range(String field, Object gte, Object lte) {
+        if (gte == null && lte == null) {
+            throw new IllegalArgumentException("范围查询至少需要一个边界");
+        }
+        return ElasticsearchQuery.builder().type(ElasticsearchQueryType.RANGE)
+                .field(field).gte(gte).lte(lte).build();
+    }
+
+    /**
+     * 创建 nested 查询。
+     *
+     * @param path nested 字段路径
+     * @param query 内部查询条件
+     * @return 查询条件
+     */
+    public static ElasticsearchQuery nested(String path, ElasticsearchQuery query) {
+        return ElasticsearchQuery.builder().type(ElasticsearchQueryType.NESTED)
+                .path(path).nestedQuery(query).build();
+    }
+
+    /**
+     * 创建多字段全文查询。
+     *
+     * @param fields 查询字段
+     * @param query 查询文本
+     * @return 查询条件
+     */
+    public static ElasticsearchQuery multiMatch(List<String> fields, String query) {
+        return ElasticsearchQuery.builder().type(ElasticsearchQueryType.MULTI_MATCH)
+                .fields(fields).queryString(query).build();
     }
 
     /**

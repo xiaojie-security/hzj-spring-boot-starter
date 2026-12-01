@@ -1,6 +1,7 @@
 package com.hzj.elasticsearch.core.index.impl;
 
 import co.elastic.clients.elasticsearch.indices.*;
+import co.elastic.clients.elasticsearch.indices.update_aliases.Action;
 import co.elastic.clients.json.JsonpMapper;
 import co.elastic.clients.transport.endpoints.BooleanResponse;
 import co.elastic.clients.util.WithJsonObjectBuilderBase;
@@ -9,6 +10,7 @@ import com.hzj.elasticsearch.core.enums.ElasticsearchOperation;
 import com.hzj.elasticsearch.core.client.AbstractElasticsearchClientManager;
 import com.hzj.elasticsearch.core.index.ElasticsearchIndexService;
 import com.hzj.elasticsearch.core.index.entity.ElasticsearchIndexAliasRequest;
+import com.hzj.elasticsearch.core.index.entity.ElasticsearchIndexAliasSwitchRequest;
 import com.hzj.elasticsearch.core.index.entity.ElasticsearchIndexCreateRequest;
 import com.hzj.elasticsearch.core.index.entity.ElasticsearchIndexMappingRequest;
 import com.hzj.elasticsearch.core.index.entity.ElasticsearchIndexSettingsRequest;
@@ -18,6 +20,8 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.io.StringWriter;
 import java.util.LinkedHashMap;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -310,6 +314,37 @@ public class DefaultElasticsearchIndexService
     }
 
     /**
+     * 在单个 aliases update 请求中原子切换别名。
+     *
+     * @param request 别名切换请求
+     * @return 统一索引响应
+     * @throws IOException Elasticsearch 请求异常
+     */
+    @Override
+    public ElasticsearchResponse<Void> switchAlias(ElasticsearchIndexAliasSwitchRequest request) throws IOException {
+        Objects.requireNonNull(request, "索引别名切换请求不能为空");
+        String aliasName = requireConcreteIndexName(request.getAliasName());
+        String addIndexName = requireConcreteIndexName(request.getAddIndexName());
+        List<String> removeIndexNames = request.getRemoveIndexNames() == null
+                ? new ArrayList<>() : request.getRemoveIndexNames();
+        List<Action> actions = new ArrayList<>(removeIndexNames.size() + 1);
+        for (String indexName : removeIndexNames) {
+            String validatedIndexName = requireConcreteIndexName(indexName);
+            actions.add(Action.of(action -> action.remove(remove -> remove
+                    .index(validatedIndexName)
+                    .alias(aliasName))));
+        }
+        actions.add(Action.of(action -> action.add(add -> add
+                .index(addIndexName)
+                .alias(aliasName))));
+
+        UpdateAliasesResponse response = getClient().indices().updateAliases(
+                UpdateAliasesRequest.of(update -> update.actions(actions)));
+        return acknowledgedResponse(response.acknowledged(), null, ElasticsearchOperation.SWITCH_ALIAS,
+                "索引别名切换成功", addIndexName);
+    }
+
+    /**
      * 判断索引别名是否存在。
      *
      * @param request 自定义别名请求
@@ -379,6 +414,15 @@ public class DefaultElasticsearchIndexService
             throw new IllegalArgumentException("索引名称不能为空");
         }
         return indexName;
+    }
+
+    private String requireConcreteIndexName(String indexName) {
+        String validatedName = requireIndexName(indexName);
+        if (!validatedName.equals(validatedName.trim()) || validatedName.contains("*")
+                || validatedName.contains(",") || "_all".equals(validatedName)) {
+            throw new IllegalArgumentException("索引或别名名称必须是单个具体名称");
+        }
+        return validatedName;
     }
 
     private static final class ExistsRequestFactory {

@@ -30,6 +30,7 @@ public enum ElasticsearchOperation {
     GET_SETTINGS("getSettings"),
     PUT_ALIAS("putAlias"),
     DELETE_ALIAS("deleteAlias"),
+    SWITCH_ALIAS("switchAlias"),
     EXISTS_ALIAS("existsAlias");
 
     private final String value;

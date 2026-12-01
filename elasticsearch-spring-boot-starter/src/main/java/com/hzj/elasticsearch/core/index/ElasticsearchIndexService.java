@@ -3,6 +3,7 @@ package com.hzj.elasticsearch.core.index;
 import com.hzj.elasticsearch.core.client.ElasticsearchClientService;
 import com.hzj.elasticsearch.core.entity.ElasticsearchResponse;
 import com.hzj.elasticsearch.core.index.entity.ElasticsearchIndexAliasRequest;
+import com.hzj.elasticsearch.core.index.entity.ElasticsearchIndexAliasSwitchRequest;
 import com.hzj.elasticsearch.core.index.entity.ElasticsearchIndexCreateRequest;
 import com.hzj.elasticsearch.core.index.entity.ElasticsearchIndexMappingRequest;
 import com.hzj.elasticsearch.core.index.entity.ElasticsearchIndexSettingsRequest;
@@ -141,6 +142,15 @@ public interface ElasticsearchIndexService extends ElasticsearchClientService {
      * @throws IOException Elasticsearch 请求异常
      */
     ElasticsearchResponse<Void> deleteAlias(ElasticsearchIndexAliasRequest request) throws IOException;
+
+    /**
+     * 在一个 Elasticsearch aliases 请求中原子切换别名。
+     *
+     * @param request 别名切换请求
+     * @return 统一索引响应
+     * @throws IOException Elasticsearch 请求异常
+     */
+    ElasticsearchResponse<Void> switchAlias(ElasticsearchIndexAliasSwitchRequest request) throws IOException;
 
     /**
      * 判断索引别名是否存在。
