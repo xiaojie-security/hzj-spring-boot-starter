@@ -114,21 +114,13 @@ public class PlaywrightDemoController {
     }
 
     /**
-     * 演示任务异常通知：下一次任务开启 demoNotifier，然后主动抛错触发通知。
+     * 演示任务异常通知：只在本次 execute 调用上传入 demoNotifier，然后主动抛错触发通知。
      * GET /demo/notify-fail
      */
     @GetMapping("/notify-fail")
     public Map<String, Object> notifyFail() {
-        providerConfig.refreshRuntimeConfig(current ->
-                com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig.builder()
-                        .locale("zh-CN")
-                        .waitUntil(com.hzj.playwright.provider.entity.WaitUntil.DOMCONTENTLOADED)
-                        .safeMode(current.isSafeMode())
-                        .maxSnapshotElements(current.getMaxSnapshotElements())
-                        .taskNotifier("demoNotifier")
-                        .build());
         try {
-            playwrightService.execute(page -> {
+            playwrightService.execute(demoTaskNotifier, page -> {
                 throw new IllegalStateException("演示：任务异常");
             });
             return Map.of("message", "未触发异常");

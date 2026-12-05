@@ -24,11 +24,6 @@ public class DemoTaskNotifier implements TaskNotifier {
     private final List<TaskNotification> history = new CopyOnWriteArrayList<>();
 
     @Override
-    public String name() {
-        return "demoNotifier";
-    }
-
-    @Override
     public void notify(TaskNotification notification) {
         log.warn("任务异常通知: taskId={}, stage={}, url={}, error={}: {}",
                 notification.getTaskId(), notification.getStage(), notification.getPageUrl(),
