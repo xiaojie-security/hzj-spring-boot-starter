@@ -1,6 +1,8 @@
 package com.hzj.test.controller;
 
 import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.entity.PaginationResult;
+import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.guard.CaptchaDetector;
 import com.hzj.playwright.core.page.PlaywrightPage;
@@ -17,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -135,6 +138,63 @@ public class PlaywrightDemoController {
                     "notified", !summaries.isEmpty(),
                     "last", summaries.isEmpty() ? Map.of() : summaries.get(summaries.size() - 1));
         }
+    }
+
+    /**
+     * 演示分页采集：从 start 抓到 end，页码由适配层拼进地址。
+     *
+     * <p>本地 fixture 只有 3 页数据，第 4 页开始返回空列表，按「已到最后一页」结束；
+     * {@code breakPage} 指定的页码会导航到不存在的文件，用来演示断点续采。</p>
+     *
+     * <p>GET /demo/paginate?start=1&amp;end=6</p>
+     * <p>GET /demo/paginate?start=1&amp;end=6&amp;breakPage=2&amp;retries=1</p>
+     *
+     * @param start            起始页码
+     * @param end              最终页码
+     * @param breakPage        模拟失败的页码，0 表示不模拟
+     * @param retries          单页重试次数
+     * @param retryIntervalMs  单页重试等待时长（毫秒）
+     * @param pageIntervalMs   页与页之间的等待时长（毫秒）
+     * @return 采集结果、断点与通知摘要
+     */
+    @GetMapping("/paginate")
+    public Map<String, Object> paginate(@RequestParam(name = "start", defaultValue = "1") int start,
+                                        @RequestParam(name = "end", defaultValue = "6") int end,
+                                        @RequestParam(name = "breakPage", defaultValue = "0") int breakPage,
+                                        @RequestParam(name = "retries", defaultValue = "1") int retries,
+                                        @RequestParam(name = "retryIntervalMs", defaultValue = "100") long retryIntervalMs,
+                                        @RequestParam(name = "pageIntervalMs", defaultValue = "0") long pageIntervalMs) {
+        String base = urlResolver.resolve("classpath:/fixtures/paged.html");
+        String broken = base.replace("paged.html", "missing-page.html");
+
+        PlaywrightPageTaskOptions options = PlaywrightPageTaskOptions.builder()
+                .startPage(start)
+                .endPage(end)
+                .pageInterval(pageIntervalMs)
+                .taskOptions(PlaywrightTaskOptions.retryWait(retries, retryIntervalMs, demoTaskNotifier))
+                .build();
+
+        PaginationResult<Map<String, String>> result = playwrightService.paginate(options,
+                pageNo -> (breakPage != 0 && pageNo == breakPage ? broken : base) + "?page=" + pageNo,
+                (page, pageNo) -> page.extract(".item").stream()
+                        .map(item -> Map.of(
+                                "id", item.getAttributes().getOrDefault("id", ""),
+                                "text", item.getText()))
+                        .toList());
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("completed", result.isCompleted());
+        response.put("startPage", result.getStartPage());
+        response.put("endPage", result.getEndPage());
+        response.put("pagesAttempted", result.getPagesAttempted());
+        response.put("lastSuccessPage", result.getLastSuccessPage());
+        response.put("nextStartPage", result.nextStartPage());
+        response.put("itemCount", result.getItems().size());
+        response.put("items", result.getItems());
+        response.put("pages", result.getPages());
+        response.put("error", result.getErrorMessage());
+        response.put("notifications", demoTaskNotifier.summaries());
+        return response;
     }
 
     /**

@@ -6,6 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -25,8 +26,9 @@ public class DemoTaskNotifier implements TaskNotifier {
 
     @Override
     public void notify(TaskNotification notification) {
-        log.warn("任务异常通知: taskId={}, stage={}, url={}, attempt={}/{}, willRetry={}, error={}: {}",
-                notification.getTaskId(), notification.getStage(), notification.getPageUrl(),
+        log.warn("任务异常通知: taskId={}, stage={}, pageNo={}, url={}, attempt={}/{}, willRetry={}, error={}: {}",
+                notification.getTaskId(), notification.getStage(), notification.getPageNo(),
+                notification.getPageUrl(),
                 notification.getAttempt(), notification.getMaxAttempts(), notification.isWillRetry(),
                 notification.getErrorType(), notification.getMessage());
         history.add(notification);
@@ -39,17 +41,21 @@ public class DemoTaskNotifier implements TaskNotifier {
      */
     public List<Map<String, Object>> summaries() {
         return history.stream()
-                .map(notification -> Map.<String, Object>of(
-                        "taskId", notification.getTaskId(),
-                        "stage", notification.getStage(),
-                        "pageUrl", notification.getPageUrl() == null ? "" : notification.getPageUrl(),
-                        "errorType", notification.getErrorType(),
-                        "message", notification.getMessage() == null ? "" : notification.getMessage(),
-                        "attempt", notification.getAttempt(),
-                        "maxAttempts", notification.getMaxAttempts(),
-                        "willRetry", notification.isWillRetry(),
-                        "retryDelayMillis", notification.getRetryDelayMillis(),
-                        "timestamp", notification.getTimestamp()))
+                .map(notification -> {
+                    Map<String, Object> summary = new LinkedHashMap<>();
+                    summary.put("taskId", notification.getTaskId());
+                    summary.put("stage", notification.getStage());
+                    summary.put("pageNo", notification.getPageNo());
+                    summary.put("pageUrl", notification.getPageUrl() == null ? "" : notification.getPageUrl());
+                    summary.put("errorType", notification.getErrorType());
+                    summary.put("message", notification.getMessage() == null ? "" : notification.getMessage());
+                    summary.put("attempt", notification.getAttempt());
+                    summary.put("maxAttempts", notification.getMaxAttempts());
+                    summary.put("willRetry", notification.isWillRetry());
+                    summary.put("retryDelayMillis", notification.getRetryDelayMillis());
+                    summary.put("timestamp", notification.getTimestamp());
+                    return summary;
+                })
                 .toList();
     }
 }
