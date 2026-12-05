@@ -9,6 +9,8 @@ import com.hzj.playwright.core.entity.LinkInfo;
 import com.hzj.playwright.core.entity.PageSnapshot;
 import com.hzj.playwright.core.enums.ActionRisk;
 import com.hzj.playwright.core.guard.ActionGuard;
+import com.hzj.playwright.core.guard.CaptchaDetector;
+import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.WaitUntil;
@@ -272,6 +274,39 @@ public class PlaywrightPage implements AutoCloseable {
      */
     public PlaywrightPage press(String selector, String key) {
         locator(selector).press(key);
+        return this;
+    }
+
+    // ------------------------------------------------------------------
+    // 人机校验检测（只检测，不绕过）
+    // ------------------------------------------------------------------
+
+    /**
+     * 检测当前页面是否出现了人机校验（验证码 / 滑块 / 安全验证）。
+     *
+     * <p>只做识别，不做自动破解。命中后由调用方决定阻断、通知人工还是更新登录态。</p>
+     *
+     * @param detector 检测器，为空时不做检测
+     * @return 命中原因；未命中返回 {@code null}
+     */
+    public String detectCaptcha(CaptchaDetector detector) {
+        return detector == null ? null : detector.detect(page);
+    }
+
+    /**
+     * 断言当前页面没有人机校验；命中则抛出 {@link HumanChallengeException}。
+     *
+     * <p>配合 {@code PlaywrightTaskOptions.retryWait(...)} 使用：异常会触发通知人工，
+     * 人工完成验证并更新登录态后，下一次重试会重新建上下文、重新读取运行时配置。</p>
+     *
+     * @param detector 检测器，为空时不做检测
+     * @return 当前页面，支持链式调用
+     */
+    public PlaywrightPage assertNoCaptcha(CaptchaDetector detector) {
+        String reason = detectCaptcha(detector);
+        if (reason != null) {
+            throw new HumanChallengeException(reason);
+        }
         return this;
     }
 
