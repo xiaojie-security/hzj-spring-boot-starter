@@ -28,7 +28,7 @@ Starter 采用纯 Provider 模式，**不读取 `application.yml` 自动装配**
 示例实现见 `config/PlaywrightProviderConfig.java`：
 
 - `PlaywrightStaticConfigProvider`：浏览器内核、通道、内核目录（browsersPath）、是否下载（downloadBrowser）、无头模式、超时——**构造时读取一次**。内核来源全部在这一处配置，无需任何环境变量。
-- `PlaywrightRuntimeConfigProvider`：视口、语言、登录态、等待策略、安全模式——**每次 `newPage()` 读取**，可运行时刷新。
+- `PlaywrightRuntimeConfigProvider`：视口、语言、登录态、等待策略、安全模式、异常通知器名称——**每次 `newPage()` 读取**，可运行时刷新。
 
 示例把运行时配置放在 `AtomicReference` 中，`refreshRuntimeConfig()` 可让下一次任务立即生效，无需重启或重建浏览器。真实项目可改为监听配置中心推送。
 
@@ -59,6 +59,30 @@ String result = playwrightService.execute(page -> page
 ```
 
 `execute()` / `run()` 用 try-with-resources 自动关闭页面与 Context，异常时同样释放。
+
+### 任务异常通知
+
+任务边界（`newPage` / `execute` / `run` / `open`）发生异常时，Starter 会按运行时配置的 `taskNotifier` 分发通知。示例中的 `notifier/DemoTaskNotifier.java` 只把异常打印到日志并保存在内存，真实项目替换为自己的渠道即可：
+
+```java
+@Component
+public class WecomTaskNotifier implements TaskNotifier {
+    @Override
+    public String name() { return "wecom"; }
+
+    @Override
+    public void notify(TaskNotification notification) {
+        // 推送企业微信 / 钉钉 / 邮件
+    }
+}
+```
+
+```java
+PlaywrightRuntimeConfig.builder().taskNotifier("wecom").build(); // 只通知 wecom
+PlaywrightRuntimeConfig.builder().taskNotifier("*").build();     // 广播所有通知器
+```
+
+通知是 best-effort：推送失败只记日志，不会覆盖原始任务异常。通知内容中的页面 URL 已去掉 query/fragment，不会把 token 带出去。
 
 ### 层次三：站点业务层（SiteAdapter）——针对某个网站的专门适配
 
@@ -101,6 +125,8 @@ playwright:
 | `GET /demo/snapshot?url=...` | 生成结构化元素引用快照 |
 | `GET /demo/text?url=...` | 一行式采集标题与正文 |
 | `GET /demo/safe-mode?enabled=true` | 运行时刷新安全模式配置 |
+| `GET /demo/notify-fail` | 开启示例通知器并主动抛错，验证异常通知链路 |
+| `GET /demo/notifications` | 查看示例通知器收到的通知摘要 |
 
 实测结果：
 
@@ -108,6 +134,7 @@ playwright:
 /demo/chain      → 搜索结果
 /demo/search     → {"count":3,"siteId":"demo-mall","items":[...]}
 /demo/safe-mode  → {"safeMode":true,"message":"下一次 newPage() 生效"}
+/demo/notify-fail → {"error":"演示：任务异常","notified":true,"last":{...}}
 ```
 
 ## 五、关于适配真实电商平台的说明
@@ -119,7 +146,7 @@ playwright:
 1. **登录态**：通过运行时 Provider 的 `storageStatePath` 复用登录态，或实现登录流程后 `saveStorageState()`。
 2. **动态选择器**：站点改版时只改适配器中的选择器常量。
 3. **分页与翻页**：在适配器的 `search()` 中编排页码 URL 或点击「下一页」。
-4. **风控与频率**：控制访问频率，避免高频请求；不要绕过验证码、滑块等站点保护机制。
+4. **风控与频率**：控制访问频率，避免高频请求；不要绕过验证码、滑块等站点保护机制。遇到风控时可以用 `TaskNotifier` 把异常推给运营，由真人登录/处理后更新登录态，再继续下一轮任务。
 5. **合规性**：遵守目标站点的 `robots.txt`、服务条款与相关法律法规；本组件只提供浏览器自动化能力，不对抓取行为的合规性负责。
 
 安全提醒：处理不可信页面时建议开启运行时配置的 `safeMode=true`，提交、支付、删除类动作会被 `ActionGuard` 拦截；凭据字段的值不会被采集或回显。
