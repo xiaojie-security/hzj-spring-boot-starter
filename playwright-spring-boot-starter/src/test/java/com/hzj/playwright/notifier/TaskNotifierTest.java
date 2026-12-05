@@ -2,6 +2,7 @@ package com.hzj.playwright.notifier;
 
 import com.hzj.playwright.core.client.BrowserManager;
 import com.hzj.playwright.core.client.impl.DefaultBrowserManager;
+import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.entity.TaskNotification;
 import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.core.page.PlaywrightPage;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -120,6 +122,26 @@ class TaskNotifierTest {
         assertThat(notifier.received.get(0).getStage()).isEqualTo("open");
         assertThat(notifier.received.get(0).getPageUrl()).isEqualTo("https://shop.example.com/list");
         verify(page).close();
+    }
+
+    @Test
+    void shouldRetryAtManagerLevelAndRecreatePageEachAttempt() {
+        RecordingNotifier notifier = new RecordingNotifier();
+        DefaultBrowserManager manager = manager();
+        AtomicInteger attempts = new AtomicInteger();
+
+        String result = manager.execute(PlaywrightTaskOptions.retryWait(2, 1, notifier), page -> {
+            if (attempts.incrementAndGet() < 3) {
+                throw new IllegalStateException("出现验证码");
+            }
+            return "ok";
+        });
+
+        assertThat(result).isEqualTo("ok");
+        assertThat(attempts.get()).isEqualTo(3);
+        assertThat(notifier.received).hasSize(2);
+        assertThat(notifier.received.get(0).getStage()).isEqualTo("execute");
+        assertThat(notifier.received.get(1).getAttempt()).isEqualTo(2);
     }
 
     private static DefaultBrowserManager manager() {

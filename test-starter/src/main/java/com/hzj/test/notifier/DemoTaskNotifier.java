@@ -25,8 +25,9 @@ public class DemoTaskNotifier implements TaskNotifier {
 
     @Override
     public void notify(TaskNotification notification) {
-        log.warn("任务异常通知: taskId={}, stage={}, url={}, error={}: {}",
+        log.warn("任务异常通知: taskId={}, stage={}, url={}, attempt={}/{}, willRetry={}, error={}: {}",
                 notification.getTaskId(), notification.getStage(), notification.getPageUrl(),
+                notification.getAttempt(), notification.getMaxAttempts(), notification.isWillRetry(),
                 notification.getErrorType(), notification.getMessage());
         history.add(notification);
     }
@@ -44,6 +45,10 @@ public class DemoTaskNotifier implements TaskNotifier {
                         "pageUrl", notification.getPageUrl() == null ? "" : notification.getPageUrl(),
                         "errorType", notification.getErrorType(),
                         "message", notification.getMessage() == null ? "" : notification.getMessage(),
+                        "attempt", notification.getAttempt(),
+                        "maxAttempts", notification.getMaxAttempts(),
+                        "willRetry", notification.isWillRetry(),
+                        "retryDelayMillis", notification.getRetryDelayMillis(),
                         "timestamp", notification.getTimestamp()))
                 .toList();
     }

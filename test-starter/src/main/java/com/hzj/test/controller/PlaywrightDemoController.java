@@ -1,8 +1,11 @@
 package com.hzj.test.controller;
 
 import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
+import com.hzj.playwright.core.guard.CaptchaDetector;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
+import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.test.adapter.SiteAdapter;
 import com.hzj.test.adapter.impl.DemoMallAdapter;
 import com.hzj.test.config.PlaywrightProviderConfig;
@@ -16,6 +19,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 演示三个层次的使用方式：
@@ -140,5 +144,69 @@ public class PlaywrightDemoController {
     @GetMapping("/notifications")
     public List<Map<String, Object>> notifications() {
         return demoTaskNotifier.summaries();
+    }
+
+    /**
+     * 演示任务级选项：失败先通知，等待后重试。
+     *
+     * <p>前 {@code failTimes} 次尝试模拟「遇到验证码」，每次失败都会回调通知器；
+     * 人工在重试预算内解决问题后（这里用计数模拟），下一次尝试直接成功。</p>
+     *
+     * <p>GET /demo/retry-task?failTimes=2&amp;retries=3&amp;intervalMs=300</p>
+     *
+     * @param failTimes  模拟失败的次数
+     * @param retries    重试次数（不含首次执行）
+     * @param intervalMs 每次重试前的等待时长（毫秒）
+     * @return 执行结果、实际尝试次数与通知摘要
+     */
+    @GetMapping("/retry-task")
+    public Map<String, Object> retryTask(@RequestParam(name = "failTimes", defaultValue = "2") int failTimes,
+                                         @RequestParam(name = "retries", defaultValue = "3") int retries,
+                                         @RequestParam(name = "intervalMs", defaultValue = "300") long intervalMs) {
+        String url = urlResolver.resolve("classpath:/fixtures/demo-mall.html");
+        AtomicInteger attempts = new AtomicInteger();
+        PlaywrightTaskOptions options = PlaywrightTaskOptions.retryWait(retries, intervalMs, demoTaskNotifier);
+        Map<String, Object> result = new HashMap<>();
+        try {
+            String title = playwrightService.execute(options, page -> {
+                int attempt = attempts.incrementAndGet();
+                page.open(url);
+                if (attempt <= failTimes) {
+                    throw new HumanChallengeException("演示：第 " + attempt + " 次遇到验证码");
+                }
+                return page.title();
+            });
+            result.put("success", true);
+            result.put("title", title);
+        } catch (HumanChallengeException e) {
+            result.put("success", false);
+            result.put("error", e.getMessage());
+        }
+        result.put("attempts", attempts.get());
+        result.put("notifications", demoTaskNotifier.summaries());
+        return result;
+    }
+
+    /**
+     * 演示人机校验检测：默认用本地 fixture 模拟验证码页，只识别不绕过。
+     * GET /demo/captcha-check?url=...
+     *
+     * @param url 目标地址，为空时使用本地 challenge.html
+     * @return 是否命中与命中原因
+     */
+    @GetMapping("/captcha-check")
+    public Map<String, Object> captchaCheck(@RequestParam(name = "url", required = false) String url) {
+        String target = url == null || url.isBlank()
+                ? urlResolver.resolve("classpath:/fixtures/challenge.html")
+                : url;
+        CaptchaDetector detector = CaptchaDetector.builder()
+                .selectors(List.of("#nc_1_wrapper"))
+                .build();
+        String hit = playwrightService.execute(page -> page.open(target).detectCaptcha(detector));
+        Map<String, Object> result = new HashMap<>();
+        result.put("url", target);
+        result.put("captcha", hit != null);
+        result.put("reason", hit == null ? "" : hit);
+        return result;
     }
 }
