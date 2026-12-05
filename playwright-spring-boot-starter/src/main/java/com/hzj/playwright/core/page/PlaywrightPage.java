@@ -174,6 +174,23 @@ public class PlaywrightPage implements AutoCloseable {
         return this;
     }
 
+    /**
+     * 等待元素可见，使用指定的超时时间。
+     *
+     * <p>分页采集、列表页判空这类场景不适合用全局 30 秒超时：等不到就该当作
+     * 「本页没有数据」继续往后走，而不是把整个任务卡住。</p>
+     *
+     * @param selector      CSS / Playwright 选择器
+     * @param timeoutMillis 超时毫秒数，小于 0 时使用全局默认值
+     * @return 当前页面
+     */
+    public PlaywrightPage waitForSelector(String selector, double timeoutMillis) {
+        page.waitForSelector(selector, new Page.WaitForSelectorOptions()
+                .setState(WaitForSelectorState.VISIBLE)
+                .setTimeout(timeoutMillis < 0 ? defaultTimeout : timeoutMillis));
+        return this;
+    }
+
     // ------------------------------------------------------------------
     // 交互动作
     // ------------------------------------------------------------------
