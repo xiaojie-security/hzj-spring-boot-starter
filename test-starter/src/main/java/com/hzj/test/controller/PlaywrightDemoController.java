@@ -6,6 +6,7 @@ import com.hzj.playwright.core.service.PlaywrightService;
 import com.hzj.test.adapter.SiteAdapter;
 import com.hzj.test.adapter.impl.DemoMallAdapter;
 import com.hzj.test.config.PlaywrightProviderConfig;
+import com.hzj.test.notifier.DemoTaskNotifier;
 import com.hzj.test.support.FixtureUrlResolver;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -32,15 +33,18 @@ public class PlaywrightDemoController {
     private final DemoMallAdapter demoMallAdapter;
     private final PlaywrightProviderConfig providerConfig;
     private final FixtureUrlResolver urlResolver;
+    private final DemoTaskNotifier demoTaskNotifier;
 
     public PlaywrightDemoController(PlaywrightService playwrightService,
                                     DemoMallAdapter demoMallAdapter,
                                     PlaywrightProviderConfig providerConfig,
-                                    FixtureUrlResolver urlResolver) {
+                                    FixtureUrlResolver urlResolver,
+                                    DemoTaskNotifier demoTaskNotifier) {
         this.playwrightService = playwrightService;
         this.demoMallAdapter = demoMallAdapter;
         this.providerConfig = providerConfig;
         this.urlResolver = urlResolver;
+        this.demoTaskNotifier = demoTaskNotifier;
     }
 
     /**
@@ -107,5 +111,42 @@ public class PlaywrightDemoController {
                         .maxSnapshotElements(current.getMaxSnapshotElements())
                         .build());
         return Map.of("safeMode", enabled, "message", "下一次 newPage() 生效");
+    }
+
+    /**
+     * 演示任务异常通知：下一次任务开启 demoNotifier，然后主动抛错触发通知。
+     * GET /demo/notify-fail
+     */
+    @GetMapping("/notify-fail")
+    public Map<String, Object> notifyFail() {
+        providerConfig.refreshRuntimeConfig(current ->
+                com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig.builder()
+                        .locale("zh-CN")
+                        .waitUntil(com.hzj.playwright.provider.entity.WaitUntil.DOMCONTENTLOADED)
+                        .safeMode(current.isSafeMode())
+                        .maxSnapshotElements(current.getMaxSnapshotElements())
+                        .taskNotifier("demoNotifier")
+                        .build());
+        try {
+            playwrightService.execute(page -> {
+                throw new IllegalStateException("演示：任务异常");
+            });
+            return Map.of("message", "未触发异常");
+        } catch (IllegalStateException e) {
+            List<Map<String, Object>> summaries = demoTaskNotifier.summaries();
+            return Map.of(
+                    "error", e.getMessage(),
+                    "notified", !summaries.isEmpty(),
+                    "last", summaries.isEmpty() ? Map.of() : summaries.get(summaries.size() - 1));
+        }
+    }
+
+    /**
+     * 查看示例通知器已收到的通知摘要。
+     * GET /demo/notifications
+     */
+    @GetMapping("/notifications")
+    public List<Map<String, Object>> notifications() {
+        return demoTaskNotifier.summaries();
     }
 }
