@@ -11,6 +11,7 @@ import com.hzj.playwright.core.enums.ActionRisk;
 import com.hzj.playwright.core.guard.ActionGuard;
 import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
+import com.hzj.playwright.provider.entity.WaitUntil;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
@@ -201,7 +202,7 @@ public class PlaywrightPage implements AutoCloseable {
      * @return 当前页面，支持链式调用
      */
     public PlaywrightPage open(String url) {
-        return navigate(url, parseWaitUntil(config.getWaitUntil()));
+        return navigate(url, toWaitUntilState(config.getWaitUntil()));
     }
 
     /**
@@ -583,17 +584,11 @@ public class PlaywrightPage implements AutoCloseable {
         return config.getNavigationTimeout() > 0 ? config.getNavigationTimeout() : defaultTimeout;
     }
 
-    private WaitUntilState parseWaitUntil(String value) {
-        if (value == null || value.trim().isEmpty()) {
+    private WaitUntilState toWaitUntilState(WaitUntil waitUntil) {
+        if (waitUntil == null) {
             return WaitUntilState.LOAD;
         }
-        String normalized = value.trim().toUpperCase(Locale.ROOT).replace("-", "").replace("_", "");
-        try {
-            return WaitUntilState.valueOf(normalized);
-        } catch (IllegalArgumentException e) {
-            log.warn("parseWaitUntil 无法识别的等待策略 {}，回退为 LOAD", value);
-            return WaitUntilState.LOAD;
-        }
+        return WaitUntilState.valueOf(waitUntil.name());
     }
 
     private ActionRisk detectRisk(String selector) {

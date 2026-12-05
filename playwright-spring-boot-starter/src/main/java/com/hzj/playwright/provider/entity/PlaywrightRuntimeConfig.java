@@ -73,10 +73,10 @@ public class PlaywrightRuntimeConfig {
     private ProxyConfig proxy;
 
     /**
-     * 默认等待策略：load / domcontentloaded / networkidle / commit。
+     * 默认等待策略，默认 LOAD。
      */
     @Builder.Default
-    private String waitUntil = "load";
+    private WaitUntil waitUntil = WaitUntil.LOAD;
 
     /**
      * 导航超时（毫秒）；为 0 时使用静态配置的 timeout。

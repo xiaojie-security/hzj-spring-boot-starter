@@ -12,6 +12,7 @@ import com.hzj.playwright.core.service.impl.DefaultPlaywrightService;
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
+import com.hzj.playwright.provider.entity.WaitUntil;
 import com.microsoft.playwright.Playwright;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -47,7 +48,7 @@ class PlaywrightSmokeTest {
                 .timeout(15000)
                 .build();
         PlaywrightRuntimeConfigProvider runtimeProvider = () -> PlaywrightRuntimeConfig.builder()
-                .waitUntil("load")
+                .waitUntil(WaitUntil.LOAD)
                 .maxSnapshotElements(100)
                 .build();
 
