@@ -1,0 +1,177 @@
+package com.hzj.ecommerce.core.taobao.adapter;
+
+import com.hzj.ecommerce.core.taobao.config.TaobaoSelectors;
+import com.hzj.ecommerce.domain.entity.ProductItem;
+import com.hzj.playwright.core.entity.ExtractedElement;
+import com.hzj.playwright.core.page.PlaywrightPage;
+import com.hzj.playwright.core.service.PlaywrightService;
+import com.hzj.playwright.exception.PlaywrightStarterException;
+import org.junit.jupiter.api.Test;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * 淘宝适配器的映射、地址拼装与空页判定测试。
+ *
+ * <p>不联网：列表项用构造出来的 {@link ExtractedElement}，页面用 Mock 替代，
+ * 选择器正确性需要在真实页面上用 {@code snapshot} 校准。</p>
+ */
+class TaobaoSiteAdapterTest {
+
+    private final TaobaoSelectors selectors = TaobaoSelectors.defaults();
+
+    private TaobaoSiteAdapter adapter() {
+        return new TaobaoSiteAdapter(mock(PlaywrightService.class), selectors, null);
+    }
+
+    @Test
+    void shouldMapStructuredDataAttributes() {
+        Map<String, String> attrs = new LinkedHashMap<>();
+        attrs.put("data-nid", "654321");
+        attrs.put("data-title", "小米蓝牙耳机");
+        attrs.put("data-price", "1299.00");
+        attrs.put("data-sales", "月销 2万+");
+        attrs.put("data-nick", "小米官方旗舰店");
+        attrs.put("data-sellerLoc", "浙江 杭州");
+        attrs.put("data-category", "手机配件");
+        attrs.put("data-pic", "//img.alicdn.com/abc.jpg");
+        attrs.put("class", "item J_MouserOnverReq");
+
+        ExtractedElement element = ExtractedElement.builder()
+                .tag("div")
+                .text("小米蓝牙耳机 包邮 天猫")
+                .html("<a href=\"//item.taobao.com/item.htm?id=654321\">查看</a>")
+                .attributes(attrs)
+                .build();
+
+        ProductItem item = adapter().mapItem(element);
+
+        assertThat(item).isNotNull();
+        assertThat(item.getItemId()).isEqualTo("654321");
+        assertThat(item.getTitle()).isEqualTo("小米蓝牙耳机");
+        assertThat(item.getUrl()).isEqualTo("https://item.taobao.com/item.htm?id=654321");
+        assertThat(item.getImageUrl()).isEqualTo("https://img.alicdn.com/abc.jpg");
+        assertThat(item.getPrice()).isEqualByComparingTo("1299.00");
+        assertThat(item.getSalesCount()).isEqualTo(20_000L);
+        assertThat(item.getSalesCountText()).isEqualTo("月销 2万+");
+        assertThat(item.getShopName()).isEqualTo("小米官方旗舰店");
+        assertThat(item.getLocation()).isEqualTo("浙江 杭州");
+        assertThat(item.getCategory()).isEqualTo("手机配件");
+        assertThat(item.getTags()).contains("包邮", "天猫");
+        assertThat(item.getExtra()).isEmpty();
+    }
+
+    @Test
+    void shouldFallbackToHrefAndTitleAttribute() {
+        Map<String, String> attrs = new LinkedHashMap<>();
+        attrs.put("href", "//item.taobao.com/item.htm?id=777&spm=a1");
+        attrs.put("title", "回退标题");
+
+        ProductItem item = adapter().mapItem(
+                ExtractedElement.builder().tag("a").attributes(attrs).build());
+
+        assertThat(item).isNotNull();
+        assertThat(item.getItemId()).isEqualTo("777");
+        assertThat(item.getTitle()).isEqualTo("回退标题");
+        assertThat(item.getUrl()).isEqualTo("https://item.taobao.com/item.htm?id=777&spm=a1");
+        assertThat(item.getPrice()).isNull();
+    }
+
+    @Test
+    void shouldSkipElementWithoutIdentity() {
+        ExtractedElement ad = ExtractedElement.builder()
+                .tag("div")
+                .text("广告位")
+                .html("<span>推荐</span>")
+                .build();
+
+        assertThat(adapter().mapItem(ad)).isNull();
+        assertThat(adapter().mapItem(null)).isNull();
+    }
+
+    @Test
+    void shouldKeepRawPriceInExtraWhenParseFails() {
+        Map<String, String> attrs = new LinkedHashMap<>();
+        attrs.put("data-nid", "1");
+        attrs.put("data-price", "面议");
+
+        ProductItem item = adapter().mapItem(
+                ExtractedElement.builder().tag("div").attributes(attrs).build());
+
+        assertThat(item.getPrice()).isNull();
+        assertThat(item.getExtra()).containsEntry("data-price", "面议");
+    }
+
+    @Test
+    void shouldBuildSearchUrlWithOffsetAndEncoding() {
+        String first = adapter().searchUrl("蓝牙耳机", 1);
+        String third = adapter().searchUrl("蓝牙 耳机", 3);
+
+        assertThat(first).isEqualTo("https://s.taobao.com/search?q=%E8%93%9D%E7%89%99%E8%80%B3%E6%9C%BA&s=0");
+        assertThat(third).contains("q=%E8%93%9D%E7%89%99%20%E8%80%B3%E6%9C%BA").endsWith("&s=88");
+    }
+
+    @Test
+    void shouldDetectLoginHosts() {
+        TaobaoSiteAdapter adapter = adapter();
+
+        assertThat(adapter.isLoginUrl("https://login.taobao.com/member/login.jhtml")).isTrue();
+        assertThat(adapter.isLoginUrl("https://login.tmall.com/?redirect")).isTrue();
+        assertThat(adapter.isLoginUrl("https://s.taobao.com/search?q=abc")).isFalse();
+        assertThat(adapter.isLoginUrl(null)).isFalse();
+    }
+
+    @Test
+    void shouldFillSourceMetadataWhenParsingPage() {
+        PlaywrightPage page = mock(PlaywrightPage.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        when(page.extract(selectors.getItemSelector())).thenReturn(List.of(
+                ExtractedElement.builder()
+                        .tag("div")
+                        .attributes(Map.of("data-nid", "42", "data-title", "商品"))
+                        .build()));
+
+        List<ProductItem> items = adapter().parseCurrentPage(page, 2);
+
+        assertThat(items).hasSize(1);
+        assertThat(items.get(0).getSiteId()).isEqualTo("taobao");
+        assertThat(items.get(0).getSiteName()).isEqualTo("淘宝");
+        assertThat(items.get(0).getPageNo()).isEqualTo(2);
+        assertThat(items.get(0).getCrawledAt()).isNotNull();
+    }
+
+    @Test
+    void shouldReturnEmptyWhenPageExplainsNoResult() {
+        PlaywrightPage page = mock(PlaywrightPage.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        when(page.waitForSelector(anyString(), anyDouble())).thenReturn(page);
+        when(page.extract(selectors.getItemSelector())).thenReturn(List.of());
+        when(page.extract(selectors.getEmptyResultSelector()))
+                .thenReturn(List.of(ExtractedElement.builder().tag("div").build()));
+
+        assertThat(adapter().parseCurrentPage(page, 1)).isEmpty();
+    }
+
+    @Test
+    void shouldFailFastWhenSelectorMatchesNothing() {
+        PlaywrightPage page = mock(PlaywrightPage.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        when(page.waitForSelector(anyString(), anyDouble())).thenReturn(page);
+        when(page.extract(selectors.getItemSelector())).thenReturn(List.of());
+        when(page.extract(selectors.getEmptyResultSelector())).thenReturn(List.of());
+        when(page.text()).thenReturn("这里是一堆看不懂的新版页面结构");
+
+        assertThatThrownBy(() -> adapter().parseCurrentPage(page, 1))
+                .isInstanceOf(PlaywrightStarterException.class)
+                .hasMessageContaining("选择器可能已失效");
+    }
+}

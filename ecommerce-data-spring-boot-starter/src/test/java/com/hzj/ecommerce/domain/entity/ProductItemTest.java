@@ -1,4 +1,4 @@
-package com.hzj.ecommerce.adapter.entity;
+package com.hzj.ecommerce.domain.entity;
 
 import com.hzj.ecommerce.adapter.AbstractSiteAdapter;
 import com.hzj.playwright.core.entity.ExtractedElement;
