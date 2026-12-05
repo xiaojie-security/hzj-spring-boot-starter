@@ -1,0 +1,107 @@
+package com.hzj.playwright.core.service.impl;
+
+import com.hzj.playwright.core.client.BrowserManager;
+import com.hzj.playwright.core.entity.ExtractedElement;
+import com.hzj.playwright.core.entity.LinkInfo;
+import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.page.PlaywrightPage;
+import com.hzj.playwright.core.service.PlaywrightService;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.Function;
+
+/**
+ * 默认采集服务实现，所有采集方法都通过 {@link BrowserManager#execute} 使用独立页面。
+ */
+public class DefaultPlaywrightService implements PlaywrightService {
+
+    private final BrowserManager browserManager;
+
+    public DefaultPlaywrightService(BrowserManager browserManager) {
+        this.browserManager = Objects.requireNonNull(browserManager, "BrowserManager 不能为空");
+    }
+
+    @Override
+    public <T> T execute(Function<PlaywrightPage, T> action) {
+        return browserManager.execute(action);
+    }
+
+    @Override
+    public void run(Consumer<PlaywrightPage> action) {
+        browserManager.run(action);
+    }
+
+    @Override
+    public PlaywrightPage open(String url) {
+        PlaywrightPage page = browserManager.newPage();
+        try {
+            return page.open(url);
+        } catch (RuntimeException e) {
+            page.close();
+            throw e;
+        }
+    }
+
+    @Override
+    public String text(String url) {
+        return browserManager.execute(page -> page.open(url).text());
+    }
+
+    @Override
+    public String text(String url, String selector) {
+        return browserManager.execute(page -> page.open(url).text(selector));
+    }
+
+    @Override
+    public List<ExtractedElement> extract(String url, String selector) {
+        return browserManager.execute(page -> page.open(url).extract(selector));
+    }
+
+    @Override
+    public List<String> extractAttribute(String url, String selector, String attribute) {
+        return browserManager.execute(page -> page.open(url).extractAttribute(selector, attribute));
+    }
+
+    @Override
+    public List<LinkInfo> links(String url) {
+        return browserManager.execute(page -> page.open(url).links());
+    }
+
+    @Override
+    public List<Map<String, String>> table(String url, String selector) {
+        return browserManager.execute(page -> page.open(url).table(selector));
+    }
+
+    @Override
+    public Object js(String url, String expression) {
+        return browserManager.execute(page -> page.open(url).js(expression));
+    }
+
+    @Override
+    public PageSnapshot snapshot(String url) {
+        return browserManager.execute(page -> page.open(url).snapshot());
+    }
+
+    @Override
+    public byte[] screenshot(String url, Path path, boolean fullPage) {
+        return browserManager.execute(page -> page.open(url).screenshot(path, fullPage));
+    }
+
+    @Override
+    public byte[] pdf(String url, Path path) {
+        return browserManager.execute(page -> page.open(url).pdf(path));
+    }
+
+    @Override
+    public void saveStorageState(Path path, Consumer<PlaywrightPage> loginFlow) {
+        Objects.requireNonNull(loginFlow, "登录流程不能为空");
+        browserManager.run(page -> {
+            loginFlow.accept(page);
+            page.saveStorageState(path);
+        });
+    }
+}

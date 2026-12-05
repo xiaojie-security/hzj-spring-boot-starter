@@ -1,0 +1,143 @@
+package com.hzj.playwright.core.service;
+
+import com.hzj.playwright.core.entity.ExtractedElement;
+import com.hzj.playwright.core.entity.LinkInfo;
+import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.page.PlaywrightPage;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.Function;
+
+/**
+ * Playwright 采集服务，对外暴露"打开页面即采集"的一行式 API。
+ *
+ * <p>所有方法都使用独立的 BrowserContext，调用结束自动关闭，不存在跨任务状态污染。
+ * 需要多步交互（登录、翻页、等待）时，使用 {@link #execute(Function)} 拿到
+ * {@link PlaywrightPage} 做链式编排。</p>
+ */
+public interface PlaywrightService {
+
+    /**
+     * 在临时页面上执行自定义流程，自动释放资源。
+     *
+     * @param action 页面流程
+     * @param <T>    返回值类型
+     * @return 流程结果
+     */
+    <T> T execute(Function<PlaywrightPage, T> action);
+
+    /**
+     * 在临时页面上执行无返回值流程，自动释放资源。
+     *
+     * @param action 页面流程
+     */
+    void run(Consumer<PlaywrightPage> action);
+
+    /**
+     * 新建页面并打开 URL，调用方负责关闭。
+     *
+     * @param url 目标地址
+     * @return 已打开页面的封装
+     */
+    PlaywrightPage open(String url);
+
+    /**
+     * 采集页面清洗后的正文。
+     *
+     * @param url 目标地址
+     * @return 正文文本
+     */
+    String text(String url);
+
+    /**
+     * 采集指定元素的文本。
+     *
+     * @param url      目标地址
+     * @param selector 选择器
+     * @return 元素文本
+     */
+    String text(String url, String selector);
+
+    /**
+     * 按选择器采集元素数据。
+     *
+     * @param url      目标地址
+     * @param selector 选择器
+     * @return 元素列表
+     */
+    List<ExtractedElement> extract(String url, String selector);
+
+    /**
+     * 采集指定属性的集合。
+     *
+     * @param url       目标地址
+     * @param selector  选择器
+     * @param attribute 属性名
+     * @return 属性值列表
+     */
+    List<String> extractAttribute(String url, String selector, String attribute);
+
+    /**
+     * 采集全部超链接。
+     *
+     * @param url 目标地址
+     * @return 链接列表
+     */
+    List<LinkInfo> links(String url);
+
+    /**
+     * 采集 HTML 表格。
+     *
+     * @param url      目标地址
+     * @param selector 表格选择器
+     * @return 行数据
+     */
+    List<Map<String, String>> table(String url, String selector);
+
+    /**
+     * 执行 JavaScript 并取回结果。
+     *
+     * @param url        目标地址
+     * @param expression JS 表达式
+     * @return 执行结果
+     */
+    Object js(String url, String expression);
+
+    /**
+     * 生成结构化元素引用快照。
+     *
+     * @param url 目标地址
+     * @return 页面快照
+     */
+    PageSnapshot snapshot(String url);
+
+    /**
+     * 页面截图。
+     *
+     * @param url      目标地址
+     * @param path     输出路径
+     * @param fullPage 是否整页
+     * @return 截图字节
+     */
+    byte[] screenshot(String url, Path path, boolean fullPage);
+
+    /**
+     * 导出 PDF（仅无头 Chromium 支持）。
+     *
+     * @param url  目标地址
+     * @param path 输出路径
+     * @return PDF 字节
+     */
+    byte[] pdf(String url, Path path);
+
+    /**
+     * 执行登录流程并保存登录态，后续新建上下文会自动加载。
+     *
+     * @param path       storageState 输出路径
+     * @param loginFlow  登录流程，例如填写账号密码后点击登录
+     */
+    void saveStorageState(Path path, Consumer<PlaywrightPage> loginFlow);
+}
