@@ -1,11 +1,10 @@
 package com.hzj.ecommerce.adapter;
 
-import com.hzj.ecommerce.adapter.entity.ProductItem;
+import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.playwright.core.entity.PageSnapshot;
 import com.hzj.playwright.core.service.PlaywrightService;
 
 import java.util.List;
-import java.util.Map;
 
 /**
  * 站点适配器抽象：PlaywrightService 是通用采集能力，SiteAdapter 负责"针对某个网站的专门适配"。

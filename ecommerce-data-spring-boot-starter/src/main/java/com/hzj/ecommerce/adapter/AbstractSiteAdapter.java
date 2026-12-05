@@ -1,6 +1,6 @@
 package com.hzj.ecommerce.adapter;
 
-import com.hzj.ecommerce.adapter.entity.ProductItem;
+import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.PageSnapshot;
 import com.hzj.playwright.core.page.PlaywrightPage;

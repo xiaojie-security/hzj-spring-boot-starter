@@ -1,4 +1,4 @@
-package com.hzj.ecommerce.adapter.entity;
+package com.hzj.ecommerce.domain.entity;
 
 import lombok.AllArgsConstructor;
 import lombok.Builder;
