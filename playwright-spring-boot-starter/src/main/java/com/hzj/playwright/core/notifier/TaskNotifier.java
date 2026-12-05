@@ -5,8 +5,9 @@ import com.hzj.playwright.core.entity.TaskNotification;
 /**
  * 任务异常通知器扩展点。
  *
- * <p>Starter 只定义接口与触发时机，不绑定任何通知渠道。接入方实现本接口并注册为
- * Spring Bean，即可把异常推送到企业微信、钉钉、邮件、短信或内部告警平台。</p>
+ * <p>由调用方在每次执行任务时直接传入，例如
+ * {@code service.execute(myNotifier, page -> ...)}。Starter 只负责在任务失败时
+ * 组装 {@link TaskNotification} 并调用，不绑定任何通知渠道。</p>
  *
  * <p>实现约定：</p>
  * <ul>
@@ -17,15 +18,6 @@ import com.hzj.playwright.core.entity.TaskNotification;
  */
 @FunctionalInterface
 public interface TaskNotifier {
-
-    /**
-     * 通知器名称，运行时配置按此名称选择通知器。默认取类名。
-     *
-     * @return 通知器名称
-     */
-    default String name() {
-        return getClass().getSimpleName();
-    }
 
     /**
      * 接收一条任务异常通知。

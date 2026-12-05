@@ -3,6 +3,7 @@ package com.hzj.playwright.core.service;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.LinkInfo;
 import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.core.page.PlaywrightPage;
 
 import java.nio.file.Path;
@@ -30,11 +31,29 @@ public interface PlaywrightService {
     <T> T execute(Function<PlaywrightPage, T> action);
 
     /**
+     * 在临时页面上执行自定义流程，失败时把异常交给本次任务的通知器。
+     *
+     * @param notifier 本次任务的通知器，可为空（为空时不通知）
+     * @param action   页面流程
+     * @param <T>      返回值类型
+     * @return 流程结果
+     */
+    <T> T execute(TaskNotifier notifier, Function<PlaywrightPage, T> action);
+
+    /**
      * 在临时页面上执行无返回值流程，自动释放资源。
      *
      * @param action 页面流程
      */
     void run(Consumer<PlaywrightPage> action);
+
+    /**
+     * 在临时页面上执行无返回值流程，失败时把异常交给本次任务的通知器。
+     *
+     * @param notifier 本次任务的通知器，可为空（为空时不通知）
+     * @param action   页面流程
+     */
+    void run(TaskNotifier notifier, Consumer<PlaywrightPage> action);
 
     /**
      * 新建页面并打开 URL，调用方负责关闭。
@@ -43,6 +62,15 @@ public interface PlaywrightService {
      * @return 已打开页面的封装
      */
     PlaywrightPage open(String url);
+
+    /**
+     * 新建页面并打开 URL，打开失败时把异常交给本次任务的通知器。
+     *
+     * @param url      目标地址
+     * @param notifier 本次任务的通知器，可为空（为空时不通知）
+     * @return 已打开页面的封装
+     */
+    PlaywrightPage open(String url, TaskNotifier notifier);
 
     /**
      * 采集页面清洗后的正文。

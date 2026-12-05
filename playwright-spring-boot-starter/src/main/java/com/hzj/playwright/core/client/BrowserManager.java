@@ -1,5 +1,6 @@
 package com.hzj.playwright.core.client;
 
+import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.core.page.PlaywrightPage;
 
 import java.util.function.Consumer;
@@ -45,6 +46,16 @@ public interface BrowserManager extends AutoCloseable {
     <T> T execute(Function<PlaywrightPage, T> action);
 
     /**
+     * 在临时页面上执行任务，并把本次任务的异常交给指定通知器。
+     *
+     * @param notifier 本次任务的通知器，可为空（为空时不通知）
+     * @param action   页面任务
+     * @param <T>      返回值类型
+     * @return 任务返回值
+     */
+    <T> T execute(TaskNotifier notifier, Function<PlaywrightPage, T> action);
+
+    /**
      * 在临时页面上执行无返回值任务，自动关闭页面与上下文。
      *
      * @param action 页面任务
@@ -52,17 +63,12 @@ public interface BrowserManager extends AutoCloseable {
     void run(Consumer<PlaywrightPage> action);
 
     /**
-     * 手动上报一次任务异常通知。供 {@code service.open(url)} 这类持有页面的场景使用。
+     * 在临时页面上执行无返回值任务，并把本次任务的异常交给指定通知器。
      *
-     * <p>默认空实现，自定义 BrowserManager 可按需覆盖。
-     * 通知失败不会影响原任务。</p>
-     *
-     * @param stage   失败阶段
-     * @param error   原始异常
-     * @param pageUrl 页面地址，可为空
+     * @param notifier 本次任务的通知器，可为空（为空时不通知）
+     * @param action   页面任务
      */
-    default void notifyFailure(String stage, Throwable error, String pageUrl) {
-    }
+    void run(TaskNotifier notifier, Consumer<PlaywrightPage> action);
 
     /**
      * 浏览器是否已启动。

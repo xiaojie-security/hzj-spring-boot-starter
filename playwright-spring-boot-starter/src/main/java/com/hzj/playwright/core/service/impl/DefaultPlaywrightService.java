@@ -4,6 +4,8 @@ import com.hzj.playwright.core.client.BrowserManager;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.LinkInfo;
 import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.notifier.TaskNotifier;
+import com.hzj.playwright.core.notifier.TaskNotifierSupport;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
 
@@ -31,12 +33,27 @@ public class DefaultPlaywrightService implements PlaywrightService {
     }
 
     @Override
+    public <T> T execute(TaskNotifier notifier, Function<PlaywrightPage, T> action) {
+        return browserManager.execute(notifier, action);
+    }
+
+    @Override
     public void run(Consumer<PlaywrightPage> action) {
         browserManager.run(action);
     }
 
     @Override
+    public void run(TaskNotifier notifier, Consumer<PlaywrightPage> action) {
+        browserManager.run(notifier, action);
+    }
+
+    @Override
     public PlaywrightPage open(String url) {
+        return open(url, null);
+    }
+
+    @Override
+    public PlaywrightPage open(String url, TaskNotifier notifier) {
         PlaywrightPage page = browserManager.newPage();
         try {
             return page.open(url);
@@ -52,7 +69,7 @@ public class DefaultPlaywrightService implements PlaywrightService {
             } catch (RuntimeException ignored) {
                 // 关闭失败不影响原异常与通知
             }
-            browserManager.notifyFailure("open", e, pageUrl);
+            TaskNotifierSupport.notifyQuietly(notifier, "open", e, pageUrl);
             throw e;
         }
     }
