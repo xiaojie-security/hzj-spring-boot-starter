@@ -58,7 +58,7 @@ graph TB
     end
 
     subgraph OBS["可观测层"]
-        NT["TaskNotifierRegistry<br/>TaskNotifier 由接入方实现"]
+        NT["TaskNotifier<br/>每次任务由调用方传入"]
     end
 
     BIZ -->|一行式采集 / 链式编排| SVC
@@ -71,12 +71,12 @@ graph TB
     SP -->|构建期一次| BM
     RP -->|newPage 时| BM
     RP -->|safeMode / 等待策略 / 快照上限| PG
-    RP -->|taskNotifier 选择渠道| NT
+    SVC -->|任务级参数| NT
     BM -->|任务异常| NT
     SVC -->|open 阶段异常| NT
 ```
 
-`TaskNotifier` 是纯扩展点：Starter 负责识别异常并分发，具体推送渠道（企业微信、钉钉、邮件、短信等）由接入方实现。
+`TaskNotifier` 是任务级扩展点：`execute(notifier, action)` / `run(notifier, action)` / `open(url, notifier)` 直接传入，只对本次任务生效，不引入全局注册表或配置项。
 
 ### 各层职责
 
@@ -88,7 +88,7 @@ graph TB
 | 驱动 | `com.microsoft.playwright.*` | 真实浏览器操作 | Browser 单例 / Context 每任务 |
 | 配置 | 两个 Provider + 配置实体 | 提供启动期与任务级参数 | Provider 单例 / 配置对象按需 |
 | 安全 | `ActionGuard` / `DefaultActionGuard` | 点击、提交前的风险判定与拦截 | 单例 |
-| 可观测 | `TaskNotifierRegistry` / `TaskNotifier` | 任务异常分发，通知实现由业务提供 | 注册表单例 |
+| 可观测 | `TaskNotifier` | 任务异常回调，通知实现由业务提供，按任务传入 | 每次任务 |
 
 ---
 
@@ -111,7 +111,7 @@ com.hzj.common.provider.ConfigProvider<T>
 | 层级 | 读取时机 | 配置实体 | 对应底层 API | 主要字段 |
 | --- | --- | --- | --- | --- |
 | **静态** | `PlaywrightConfiguration` 读取**一次**，供驱动与管理器共享 | `PlaywrightStaticConfig` | `BrowserType.LaunchOptions` + 驱动环境 | `browserType`、`headless`、`channel`、`executablePath`、`browsersPath`、`downloadBrowser`、`args`、`slowMo`、`timeout`、`proxy` |
-| **运行时** | 每次 `newContext()` / `newPage()` 读取 | `PlaywrightRuntimeConfig` | `Browser.NewContextOptions` + 页面参数 | `viewport`、`userAgent`、`locale`、`timezoneId`、`deviceScaleFactor`、`ignoreHTTPSErrors`、`javaScriptEnabled`、`acceptDownloads`、`storageStatePath`、`proxy`、`waitUntil`（枚举 `WaitUntil`）、`navigationTimeout`、`maxSnapshotElements`、`safeMode`、`taskNotifier` |
+| **运行时** | 每次 `newContext()` / `newPage()` 读取 | `PlaywrightRuntimeConfig` | `Browser.NewContextOptions` + 页面参数 | `viewport`、`userAgent`、`locale`、`timezoneId`、`deviceScaleFactor`、`ignoreHTTPSErrors`、`javaScriptEnabled`、`acceptDownloads`、`storageStatePath`、`proxy`、`waitUntil`（枚举 `WaitUntil`）、`navigationTimeout`、`maxSnapshotElements`、`safeMode` |
 
 `ProxyConfig` 为两层共用；任务级代理会覆盖浏览器级代理。`Viewport` 是 `PlaywrightRuntimeConfig` 的内部类，`enabled=false` 时不设置视口。
 
@@ -208,7 +208,6 @@ PlaywrightRuntimeConfigProvider playwrightRuntimeConfigProvider() {
 | --- | --- | --- | --- |
 | `playwright`（`Playwright`） | `AbstractBrowserManager.assembly()` | `@ConditionalOnMissingBean(Playwright.class)` | `destroyMethod=close`，`@Lazy` |
 | `playwrightActionGuard`（`ActionGuard`） | `DefaultActionGuard` | `@ConditionalOnMissingBean(ActionGuard.class)` | 可接入审批流 |
-| `playwrightTaskNotifierRegistry`（`TaskNotifierRegistry`） | 收集容器内所有 `TaskNotifier` | `@ConditionalOnMissingBean(TaskNotifierRegistry.class)` | 无实现时为空注册表，不通知 |
 | `playwrightBrowserManager`（`BrowserManager`） | `DefaultBrowserManager` | `@ConditionalOnMissingBean(BrowserManager.class)` | `destroyMethod=close`，`@Lazy` |
 | `playwrightService`（`PlaywrightService`） | `DefaultPlaywrightService` | `@ConditionalOnMissingBean(PlaywrightService.class)` | `@Lazy` |
 
@@ -261,30 +260,30 @@ stateDiagram-v2
 
 ### 6.4 任务异常通知
 
-任务边界（`newPage` / `execute` / `run` / `open`）抛出运行时异常时，`DefaultBrowserManager` 会组装 `TaskNotification` 并通过 `TaskNotifierRegistry` 分发：
+通知器是**任务级参数**，不需要全局配置或注册表：
 
-- `PlaywrightRuntimeConfig.taskNotifier` 为空 → 不通知（默认）；
-- 填写某个 `TaskNotifier.name()` → 只通知该实现；
-- 填写 `*` → 广播给全部已注册实现。
+```java
+service.execute(wecomNotifier, page -> page.open(url).text()); // 只对本次任务生效
+service.run(wecomNotifier, page -> page.click("#next"));        // 无返回值流程
+PlaywrightPage page = service.open(url, wecomNotifier);         // 打开阶段失败也通知
+```
 
-`TaskNotification` 只带任务 ID、失败阶段、脱敏 URL（去掉 query/fragment）、异常类型与消息；原始异常对象供实现方自行决定是否记录堆栈。通知是 **best-effort**：实现抛异常会被注册表捕获并记录日志，绝不覆盖原任务异常，也不会把通知失败变成新的业务失败。
+不传通知器（或传 `null`）就完全不通知。`TaskNotification` 只带任务 ID、失败阶段、脱敏 URL（去掉 query/fragment）、异常类型与消息；原始异常对象供实现方自行决定是否记录堆栈。
+
+通知是 **best-effort**：实现抛异常会被捕获并记录日志，绝不覆盖原任务异常，也不会把通知失败变成新的业务失败。耗时推送（HTTP、邮件）应由实现方自行异步化。
 
 接入示例：
 
 ```java
-@Component
 public class WecomTaskNotifier implements TaskNotifier {
     @Override
-    public String name() { return "wecom"; }
-
-    @Override
     public void notify(TaskNotification notification) {
-        // 推送到企业微信 / 钉钉 / 邮件，耗时操作请自行异步化
+        // 推送到企业微信 / 钉钉 / 邮件
     }
 }
 ```
 
-运行时配置中设置 `.taskNotifier("wecom")` 即对该任务生效；不同任务可选不同渠道。
+同一个通知器实例可以复用于多个任务，也可以按业务给不同任务传不同实现；Starter 不持有、不缓存任何通知器。
 
 ---
 
@@ -350,7 +349,7 @@ sequenceDiagram
 | --- | --- | --- |
 | 配置来源 | 实现两个 Provider Bean | 接配置中心 / 数据库，实现任务级差异化配置 |
 | 安全策略 | 实现 `ActionGuard` Bean | 弹窗确认、审批流、审计日志、MFA |
-| 异常通知 | 实现 `TaskNotifier` Bean，运行时配置 `taskNotifier` 选择 | 企业微信/钉钉/邮件告警、验证码触发提示人工介入 |
+| 异常通知 | 实现 `TaskNotifier`，在 `execute/run/open` 时直接传入 | 企业微信/钉钉/邮件告警、验证码触发提示人工介入 |
 | 浏览器管理 | 提供 `BrowserManager` Bean | 自定义连接池 / 多 Browser 实例 |
 | 采集服务 | 提供 `PlaywrightService` Bean | 增加业务专属采集方法 |
 | 底层驱动 | 提供 `Playwright` Bean | 自定义驱动初始化 |
@@ -393,8 +392,8 @@ mvn -f playwright-spring-boot-starter/pom.xml test -Dplaywright.smoke=true
   冒烟测试用 `channel=chrome` + 默认 `downloadBrowser=false`，使用本机 Chrome，**不下载**自带内核。
 - 冒烟测试默认跳过（`@EnabledIfSystemProperty`），覆盖正文、链接、表格、元素抓取、快照标记、凭据不泄漏、截图与资源释放。
 - 装配测试用 Mockito 替换 `Playwright`，验证：两 Provider 缺失不装配、静态配置只读一次、运行时配置每任务读取一次、自定义 `ActionGuard` 生效、安全模式按预期拦截。
-- 通知测试覆盖：按名称选择、广播、未知名称忽略、通知器失败降级、异常透传、URL 脱敏。
-- 当前结果：**14 项测试，13 通过、1 项真实浏览器冒烟测试默认跳过**（`-Dplaywright.smoke=true` 时启用）。
+- 通知测试覆盖：传入通知器时触发、未传通知器不触发、通知器失败降级、页面创建失败、异常透传、URL 脱敏。
+- 当前结果：**13 项测试，12 通过、1 项真实浏览器冒烟测试默认跳过**（`-Dplaywright.smoke=true` 时启用）。
 
 ---
 
@@ -418,7 +417,7 @@ playwright-spring-boot-starter/
 │   │   ├── guard/                                   # 动作安全守卫
 │   │   ├── notifier/                                # 任务异常通知扩展点
 │   │   │   ├── TaskNotifier.java
-│   │   │   └── TaskNotifierRegistry.java
+│   │   │   └── TaskNotifierSupport.java
 │   │   ├── entity/                                  # 快照、采集结果与通知实体
 │   │   └── enums/ActionRisk.java
 │   └── exception/PlaywrightStarterException.java

@@ -28,7 +28,7 @@ Starter 采用纯 Provider 模式，**不读取 `application.yml` 自动装配**
 示例实现见 `config/PlaywrightProviderConfig.java`：
 
 - `PlaywrightStaticConfigProvider`：浏览器内核、通道、内核目录（browsersPath）、是否下载（downloadBrowser）、无头模式、超时——**构造时读取一次**。内核来源全部在这一处配置，无需任何环境变量。
-- `PlaywrightRuntimeConfigProvider`：视口、语言、登录态、等待策略、安全模式、异常通知器名称——**每次 `newPage()` 读取**，可运行时刷新。
+- `PlaywrightRuntimeConfigProvider`：视口、语言、登录态、等待策略、安全模式——**每次 `newPage()` 读取**，可运行时刷新。
 
 示例把运行时配置放在 `AtomicReference` 中，`refreshRuntimeConfig()` 可让下一次任务立即生效，无需重启或重建浏览器。真实项目可改为监听配置中心推送。
 
@@ -62,14 +62,10 @@ String result = playwrightService.execute(page -> page
 
 ### 任务异常通知
 
-任务边界（`newPage` / `execute` / `run` / `open`）发生异常时，Starter 会按运行时配置的 `taskNotifier` 分发通知。示例中的 `notifier/DemoTaskNotifier.java` 只把异常打印到日志并保存在内存，真实项目替换为自己的渠道即可：
+通知器按任务传入，只对那一次调用生效；不传就不通知。示例中的 `notifier/DemoTaskNotifier.java` 只把异常打印到日志并保存在内存，真实项目替换为自己的渠道即可：
 
 ```java
-@Component
 public class WecomTaskNotifier implements TaskNotifier {
-    @Override
-    public String name() { return "wecom"; }
-
     @Override
     public void notify(TaskNotification notification) {
         // 推送企业微信 / 钉钉 / 邮件
@@ -78,8 +74,10 @@ public class WecomTaskNotifier implements TaskNotifier {
 ```
 
 ```java
-PlaywrightRuntimeConfig.builder().taskNotifier("wecom").build(); // 只通知 wecom
-PlaywrightRuntimeConfig.builder().taskNotifier("*").build();     // 广播所有通知器
+service.execute(wecomNotifier, page -> page.open(url).text()); // 本次任务失败时通知
+service.run(wecomNotifier, page -> page.click("#next"));
+PlaywrightPage page = service.open(url, wecomNotifier);        // 打开失败也通知
+service.execute(page -> page.open(url).text());                // 不传，不通知
 ```
 
 通知是 best-effort：推送失败只记日志，不会覆盖原始任务异常。通知内容中的页面 URL 已去掉 query/fragment，不会把 token 带出去。
@@ -125,7 +123,7 @@ playwright:
 | `GET /demo/snapshot?url=...` | 生成结构化元素引用快照 |
 | `GET /demo/text?url=...` | 一行式采集标题与正文 |
 | `GET /demo/safe-mode?enabled=true` | 运行时刷新安全模式配置 |
-| `GET /demo/notify-fail` | 开启示例通知器并主动抛错，验证异常通知链路 |
+| `GET /demo/notify-fail` | 传入示例通知器并主动抛错，验证任务级异常通知 |
 | `GET /demo/notifications` | 查看示例通知器收到的通知摘要 |
 
 实测结果：
