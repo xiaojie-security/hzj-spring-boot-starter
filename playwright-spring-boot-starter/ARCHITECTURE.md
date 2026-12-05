@@ -100,7 +100,7 @@ com.hzj.common.provider.ConfigProvider<T>
 | 层级 | 读取时机 | 配置实体 | 对应底层 API | 主要字段 |
 | --- | --- | --- | --- | --- |
 | **静态** | `PlaywrightConfiguration` 读取**一次**，供驱动与管理器共享 | `PlaywrightStaticConfig` | `BrowserType.LaunchOptions` + 驱动环境 | `browserType`、`headless`、`channel`、`executablePath`、`browsersPath`、`downloadBrowser`、`args`、`slowMo`、`timeout`、`proxy` |
-| **运行时** | 每次 `newContext()` / `newPage()` 读取 | `PlaywrightRuntimeConfig` | `Browser.NewContextOptions` + 页面参数 | `viewport`、`userAgent`、`locale`、`timezoneId`、`deviceScaleFactor`、`ignoreHTTPSErrors`、`javaScriptEnabled`、`acceptDownloads`、`storageStatePath`、`proxy`、`waitUntil`、`navigationTimeout`、`maxSnapshotElements`、`safeMode` |
+| **运行时** | 每次 `newContext()` / `newPage()` 读取 | `PlaywrightRuntimeConfig` | `Browser.NewContextOptions` + 页面参数 | `viewport`、`userAgent`、`locale`、`timezoneId`、`deviceScaleFactor`、`ignoreHTTPSErrors`、`javaScriptEnabled`、`acceptDownloads`、`storageStatePath`、`proxy`、`waitUntil`（枚举 `WaitUntil`）、`navigationTimeout`、`maxSnapshotElements`、`safeMode` |
 
 `ProxyConfig` 为两层共用；任务级代理会覆盖浏览器级代理。`Viewport` 是 `PlaywrightRuntimeConfig` 的内部类，`enabled=false` 时不设置视口。
 
@@ -178,7 +178,7 @@ PlaywrightRuntimeConfigProvider playwrightRuntimeConfigProvider() {
     return () -> PlaywrightRuntimeConfig.builder()
             .locale("zh-CN")
             .storageStatePath(configCenter.currentStatePath()) // 每任务可不同
-            .waitUntil("networkidle")
+            .waitUntil(WaitUntil.NETWORKIDLE)
             .maxSnapshotElements(300)
             .safeMode(true)
             .build();
