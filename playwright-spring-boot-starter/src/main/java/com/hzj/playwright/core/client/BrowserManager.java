@@ -1,5 +1,6 @@
 package com.hzj.playwright.core.client;
 
+import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.core.page.PlaywrightPage;
 
@@ -56,6 +57,19 @@ public interface BrowserManager extends AutoCloseable {
     <T> T execute(TaskNotifier notifier, Function<PlaywrightPage, T> action);
 
     /**
+     * 在临时页面上执行任务，按任务选项处理失败：通知、等待、重试。
+     *
+     * <p>每次重试都会新建页面与上下文，并重新读取运行时配置，
+     * 因此人工更新登录态后下一次尝试即可生效。</p>
+     *
+     * @param options 任务选项，为空时使用默认（中断、不通知）
+     * @param action  页面任务
+     * @param <T>     返回值类型
+     * @return 任务返回值
+     */
+    <T> T execute(PlaywrightTaskOptions options, Function<PlaywrightPage, T> action);
+
+    /**
      * 在临时页面上执行无返回值任务，自动关闭页面与上下文。
      *
      * @param action 页面任务
@@ -69,6 +83,14 @@ public interface BrowserManager extends AutoCloseable {
      * @param action   页面任务
      */
     void run(TaskNotifier notifier, Consumer<PlaywrightPage> action);
+
+    /**
+     * 在临时页面上执行无返回值任务，按任务选项处理失败：通知、等待、重试。
+     *
+     * @param options 任务选项，为空时使用默认（中断、不通知）
+     * @param action  页面任务
+     */
+    void run(PlaywrightTaskOptions options, Consumer<PlaywrightPage> action);
 
     /**
      * 浏览器是否已启动。

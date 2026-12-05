@@ -25,6 +25,23 @@ public final class TaskNotifierSupport {
      * @param rawUrl   页面地址，可为空
      */
     public static void notifyQuietly(TaskNotifier notifier, String stage, Throwable error, String rawUrl) {
+        notifyQuietly(notifier, stage, error, rawUrl, 1, 1, false, 0);
+    }
+
+    /**
+     * best-effort 通知，携带本次尝试与重试预算信息。
+     *
+     * @param notifier         任务级通知器，可为空
+     * @param stage            失败阶段
+     * @param error            原始异常
+     * @param rawUrl           页面地址，可为空
+     * @param attempt          当前第几次尝试，从 1 开始
+     * @param maxAttempts      总尝试次数上限
+     * @param willRetry        是否还会继续重试
+     * @param retryDelayMillis 下次重试前的等待时长
+     */
+    public static void notifyQuietly(TaskNotifier notifier, String stage, Throwable error, String rawUrl,
+                                     int attempt, int maxAttempts, boolean willRetry, long retryDelayMillis) {
         if (notifier == null || error == null) {
             return;
         }
@@ -36,6 +53,10 @@ public final class TaskNotifierSupport {
                 .message(error.getMessage())
                 .error(error)
                 .timestamp(System.currentTimeMillis())
+                .attempt(attempt)
+                .maxAttempts(maxAttempts)
+                .willRetry(willRetry)
+                .retryDelayMillis(retryDelayMillis)
                 .build();
         try {
             notifier.notify(notification);

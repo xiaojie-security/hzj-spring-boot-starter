@@ -1,0 +1,157 @@
+package com.hzj.playwright.core.entity;
+
+import com.hzj.playwright.core.enums.FailureStrategy;
+import com.hzj.playwright.core.notifier.TaskNotifier;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.time.Duration;
+import java.util.Objects;
+
+/**
+ * 任务级执行选项：一次 {@code execute} / {@code run} / {@code open} 的失败处理策略。
+ *
+ * <p>与 {@code PlaywrightRuntimeConfig} 的区别：运行时配置描述「浏览器怎么开」
+ * （视口、语言、登录态等），每个任务会重新读取；任务选项描述「这次任务失败怎么办」，
+ * 只对当前这一次调用生效，因此不同任务可以用完全不同的通知渠道与重试预算。</p>
+ *
+ * <p>四个参数：</p>
+ * <ul>
+ *     <li>{@code notifier} —— 失败时的通知器，可为空；</li>
+ *     <li>{@code failureStrategy} —— {@link FailureStrategy#ABORT} 或 {@link FailureStrategy#RETRY_WAIT}；</li>
+ *     <li>{@code maxRetries} —— 重试次数（不含首次执行）；0 表示不重试；</li>
+ *     <li>{@code retryInterval} —— 两次尝试之间的等待时长（毫秒）。</li>
+ * </ul>
+ *
+ * <p>重试语义：等待时间到达后才重新执行任务，因此 {@code RETRY_WAIT} 会阻塞当前线程。
+ * 生产环境请把任务放到专用线程池，不要把等待中的任务挂在 Web 请求线程上。</p>
+ */
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class PlaywrightTaskOptions {
+
+    /**
+     * 默认重试等待时长：5 秒。
+     */
+    public static final long DEFAULT_RETRY_INTERVAL_MILLIS = 5000L;
+
+    /**
+     * 失败处理策略，默认中断。
+     */
+    @Builder.Default
+    private FailureStrategy failureStrategy = FailureStrategy.ABORT;
+
+    /**
+     * 重试次数（不含首次执行），默认 0，负数按 0 处理。
+     */
+    @Builder.Default
+    private int maxRetries = 0;
+
+    /**
+     * 两次尝试之间的等待时长（毫秒），默认 5000，负数按 0 处理。
+     */
+    @Builder.Default
+    private long retryInterval = DEFAULT_RETRY_INTERVAL_MILLIS;
+
+    /**
+     * 本次任务失败时的通知器，可为空（为空时不通知）。
+     */
+    private TaskNotifier notifier;
+
+    /**
+     * 默认选项：中断、不重试、不通知。
+     *
+     * @return 默认选项
+     */
+    public static PlaywrightTaskOptions defaults() {
+        return PlaywrightTaskOptions.builder().build();
+    }
+
+    /**
+     * 中断策略 + 通知器：失败时先通知再抛出原始异常。
+     *
+     * @param notifier 通知器，可为空
+     * @return 任务选项
+     */
+    public static PlaywrightTaskOptions abort(TaskNotifier notifier) {
+        return PlaywrightTaskOptions.builder()
+                .failureStrategy(FailureStrategy.ABORT)
+                .notifier(notifier)
+                .build();
+    }
+
+    /**
+     * 等待后重试策略。
+     *
+     * @param maxRetries          重试次数（不含首次执行）
+     * @param retryIntervalMillis 每次重试前的等待时长（毫秒）
+     * @param notifier            通知器，可为空
+     * @return 任务选项
+     */
+    public static PlaywrightTaskOptions retryWait(int maxRetries, long retryIntervalMillis,
+                                                  TaskNotifier notifier) {
+        return PlaywrightTaskOptions.builder()
+                .failureStrategy(FailureStrategy.RETRY_WAIT)
+                .maxRetries(maxRetries)
+                .retryInterval(retryIntervalMillis)
+                .notifier(notifier)
+                .build();
+    }
+
+    /**
+     * 等待后重试策略，等待时长用 {@link Duration} 表达。
+     *
+     * @param maxRetries    重试次数（不含首次执行）
+     * @param retryInterval 每次重试前的等待时长
+     * @param notifier      通知器，可为空
+     * @return 任务选项
+     */
+    public static PlaywrightTaskOptions retryWait(int maxRetries, Duration retryInterval,
+                                                  TaskNotifier notifier) {
+        Objects.requireNonNull(retryInterval, "等待时长不能为空");
+        return retryWait(maxRetries, retryInterval.toMillis(), notifier);
+    }
+
+    /**
+     * 重试次数，负数归一为 0。
+     *
+     * @return 非负的重试次数
+     */
+    public int getMaxRetries() {
+        return Math.max(0, maxRetries);
+    }
+
+    /**
+     * 等待时长，负数归一为 0。
+     *
+     * @return 非负的毫秒数
+     */
+    public long getRetryInterval() {
+        return Math.max(0, retryInterval);
+    }
+
+    /**
+     * 总执行次数上限 = 重试次数 + 首次执行。
+     *
+     * @return 总尝试次数（至少 1）
+     */
+    public int getMaxAttempts() {
+        return getMaxRetries() + 1;
+    }
+
+    /**
+     * 第 {@code attempt} 次执行失败后是否还要继续重试。
+     *
+     * @param attempt 当前已失败的尝试序号，从 1 开始
+     * @return true 表示还有重试预算
+     */
+    public boolean canRetry(int attempt) {
+        return failureStrategy == FailureStrategy.RETRY_WAIT
+                && attempt > 0
+                && attempt <= getMaxRetries();
+    }
+}

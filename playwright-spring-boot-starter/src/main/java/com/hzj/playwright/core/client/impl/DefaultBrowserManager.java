@@ -1,11 +1,12 @@
 package com.hzj.playwright.core.client.impl;
 
 import com.hzj.playwright.core.client.AbstractBrowserManager;
+import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.guard.ActionGuard;
 import com.hzj.playwright.core.guard.DefaultActionGuard;
 import com.hzj.playwright.core.notifier.TaskNotifier;
-import com.hzj.playwright.core.notifier.TaskNotifierSupport;
 import com.hzj.playwright.core.page.PlaywrightPage;
+import com.hzj.playwright.core.task.TaskRetrySupport;
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
 import com.hzj.playwright.provider.PlaywrightStaticConfigProvider;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
@@ -96,52 +97,58 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
 
     @Override
     public PlaywrightPage newPage() {
-        return createPage(null, "newPage", runtimeConfigProvider.getConfig());
+        return createPage(runtimeConfigProvider.getConfig());
     }
 
     @Override
     public <T> T execute(Function<PlaywrightPage, T> action) {
-        return execute(null, action);
+        return execute(PlaywrightTaskOptions.defaults(), action);
     }
 
     @Override
     public <T> T execute(TaskNotifier notifier, Function<PlaywrightPage, T> action) {
+        return execute(PlaywrightTaskOptions.abort(notifier), action);
+    }
+
+    @Override
+    public <T> T execute(PlaywrightTaskOptions options, Function<PlaywrightPage, T> action) {
         Objects.requireNonNull(action, "页面任务不能为空");
-        PlaywrightRuntimeConfig runtimeConfig = runtimeConfigProvider.getConfig();
-        try (PlaywrightPage page = createPage(notifier, "execute", runtimeConfig)) {
-            try {
+        return TaskRetrySupport.run("execute", options, context -> {
+            PlaywrightRuntimeConfig runtimeConfig = runtimeConfigProvider.getConfig();
+            try (PlaywrightPage page = createPage(runtimeConfig)) {
+                context.bindPage(page);
                 return action.apply(page);
-            } catch (RuntimeException e) {
-                TaskNotifierSupport.notifyQuietly(notifier, "execute", e, safePageUrl(page));
-                throw e;
             }
-        }
+        });
     }
 
     @Override
     public void run(Consumer<PlaywrightPage> action) {
-        run(null, action);
+        run(PlaywrightTaskOptions.defaults(), action);
     }
 
     @Override
     public void run(TaskNotifier notifier, Consumer<PlaywrightPage> action) {
+        run(PlaywrightTaskOptions.abort(notifier), action);
+    }
+
+    @Override
+    public void run(PlaywrightTaskOptions options, Consumer<PlaywrightPage> action) {
         Objects.requireNonNull(action, "页面任务不能为空");
-        PlaywrightRuntimeConfig runtimeConfig = runtimeConfigProvider.getConfig();
-        try (PlaywrightPage page = createPage(notifier, "run", runtimeConfig)) {
-            try {
+        TaskRetrySupport.run("run", options, context -> {
+            PlaywrightRuntimeConfig runtimeConfig = runtimeConfigProvider.getConfig();
+            try (PlaywrightPage page = createPage(runtimeConfig)) {
+                context.bindPage(page);
                 action.accept(page);
-            } catch (RuntimeException e) {
-                TaskNotifierSupport.notifyQuietly(notifier, "run", e, safePageUrl(page));
-                throw e;
+                return null;
             }
-        }
+        });
     }
 
     /**
-     * 创建页面；创建阶段失败时关闭上下文并把异常交给本次任务的通知器。
+     * 创建页面；失败时关闭已创建的上下文，异常交给 {@link TaskRetrySupport} 统一处理。
      */
-    private PlaywrightPage createPage(TaskNotifier notifier, String stage,
-                                      PlaywrightRuntimeConfig runtimeConfig) {
+    private PlaywrightPage createPage(PlaywrightRuntimeConfig runtimeConfig) {
         BrowserContext context = null;
         try {
             context = getBrowser().newContext(buildContextOptions(runtimeConfig));
@@ -155,20 +162,7 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
                     log.debug("createPage 失败后关闭上下文时忽略异常", closeError);
                 }
             }
-            TaskNotifierSupport.notifyQuietly(notifier, stage, e, null);
             throw e;
-        }
-    }
-
-    /**
-     * 读取页面地址，读取本身失败时返回 null，绝不覆盖原任务异常。
-     */
-    private static String safePageUrl(PlaywrightPage page) {
-        try {
-            return page.url();
-        } catch (RuntimeException e) {
-            log.debug("读取页面地址失败", e);
-            return null;
         }
     }
 

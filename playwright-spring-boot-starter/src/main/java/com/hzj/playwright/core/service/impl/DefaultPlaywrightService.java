@@ -4,10 +4,11 @@ import com.hzj.playwright.core.client.BrowserManager;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.LinkInfo;
 import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.notifier.TaskNotifier;
-import com.hzj.playwright.core.notifier.TaskNotifierSupport;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
+import com.hzj.playwright.core.task.TaskRetrySupport;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -38,6 +39,11 @@ public class DefaultPlaywrightService implements PlaywrightService {
     }
 
     @Override
+    public <T> T execute(PlaywrightTaskOptions options, Function<PlaywrightPage, T> action) {
+        return browserManager.execute(options, action);
+    }
+
+    @Override
     public void run(Consumer<PlaywrightPage> action) {
         browserManager.run(action);
     }
@@ -48,30 +54,38 @@ public class DefaultPlaywrightService implements PlaywrightService {
     }
 
     @Override
+    public void run(PlaywrightTaskOptions options, Consumer<PlaywrightPage> action) {
+        browserManager.run(options, action);
+    }
+
+    @Override
     public PlaywrightPage open(String url) {
-        return open(url, null);
+        return open(url, PlaywrightTaskOptions.defaults());
     }
 
     @Override
     public PlaywrightPage open(String url, TaskNotifier notifier) {
-        PlaywrightPage page = browserManager.newPage();
-        try {
-            return page.open(url);
-        } catch (RuntimeException e) {
-            String pageUrl = null;
+        return open(url, PlaywrightTaskOptions.abort(notifier));
+    }
+
+    @Override
+    public PlaywrightPage open(String url, PlaywrightTaskOptions options) {
+        return TaskRetrySupport.run("open", options, context -> {
+            PlaywrightPage page = browserManager.newPage();
+            context.bindPage(page);
             try {
-                pageUrl = page.url();
-            } catch (RuntimeException ignored) {
-                // 读取失败不影响原异常与通知
+                PlaywrightPage opened = page.open(url);
+                context.bindPage(opened);
+                return opened;
+            } catch (RuntimeException e) {
+                try {
+                    page.close();
+                } catch (RuntimeException ignored) {
+                    // 关闭失败不影响原异常与通知
+                }
+                throw e;
             }
-            try {
-                page.close();
-            } catch (RuntimeException ignored) {
-                // 关闭失败不影响原异常与通知
-            }
-            TaskNotifierSupport.notifyQuietly(notifier, "open", e, pageUrl);
-            throw e;
-        }
+        });
     }
 
     @Override

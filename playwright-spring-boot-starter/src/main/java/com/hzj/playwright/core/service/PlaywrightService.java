@@ -3,6 +3,7 @@ package com.hzj.playwright.core.service;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.LinkInfo;
 import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.core.page.PlaywrightPage;
 
@@ -41,6 +42,19 @@ public interface PlaywrightService {
     <T> T execute(TaskNotifier notifier, Function<PlaywrightPage, T> action);
 
     /**
+     * 在临时页面上执行自定义流程，按任务选项处理失败：通知、等待、重试。
+     *
+     * <p>{@code RETRY_WAIT} 会阻塞当前线程等待人工处理结果，
+     * 请把任务放到专用线程池，不要挂在 Web 请求线程上。</p>
+     *
+     * @param options 任务选项，为空时使用默认（中断、不通知）
+     * @param action  页面流程
+     * @param <T>     返回值类型
+     * @return 流程结果
+     */
+    <T> T execute(PlaywrightTaskOptions options, Function<PlaywrightPage, T> action);
+
+    /**
      * 在临时页面上执行无返回值流程，自动释放资源。
      *
      * @param action 页面流程
@@ -54,6 +68,14 @@ public interface PlaywrightService {
      * @param action   页面流程
      */
     void run(TaskNotifier notifier, Consumer<PlaywrightPage> action);
+
+    /**
+     * 在临时页面上执行无返回值流程，按任务选项处理失败：通知、等待、重试。
+     *
+     * @param options 任务选项，为空时使用默认（中断、不通知）
+     * @param action  页面流程
+     */
+    void run(PlaywrightTaskOptions options, Consumer<PlaywrightPage> action);
 
     /**
      * 新建页面并打开 URL，调用方负责关闭。
@@ -71,6 +93,17 @@ public interface PlaywrightService {
      * @return 已打开页面的封装
      */
     PlaywrightPage open(String url, TaskNotifier notifier);
+
+    /**
+     * 新建页面并打开 URL，按任务选项处理失败：通知、等待、重试。
+     *
+     * <p>重试成功时返回的是最后一次尝试的页面；调用方负责关闭。</p>
+     *
+     * @param url     目标地址
+     * @param options 任务选项，为空时使用默认（中断、不通知）
+     * @return 已打开页面的封装
+     */
+    PlaywrightPage open(String url, PlaywrightTaskOptions options);
 
     /**
      * 采集页面清洗后的正文。

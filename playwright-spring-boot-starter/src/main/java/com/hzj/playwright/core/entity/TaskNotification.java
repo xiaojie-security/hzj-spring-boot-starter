@@ -52,4 +52,26 @@ public class TaskNotification {
      * 通知产生时间（epoch 毫秒）。
      */
     private long timestamp;
+
+    /**
+     * 当前是第几次尝试，从 1 开始。
+     */
+    @Builder.Default
+    private int attempt = 1;
+
+    /**
+     * 本次任务允许的总尝试次数（重试次数 + 1）。
+     */
+    @Builder.Default
+    private int maxAttempts = 1;
+
+    /**
+     * 是否还会继续重试；false 表示重试预算已耗尽或策略为中断。
+     */
+    private boolean willRetry;
+
+    /**
+     * 下一次重试前的等待时长（毫秒），{@code willRetry=false} 时无意义。
+     */
+    private long retryDelayMillis;
 }
