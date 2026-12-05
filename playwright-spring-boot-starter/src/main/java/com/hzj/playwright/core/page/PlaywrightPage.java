@@ -487,14 +487,6 @@ public class PlaywrightPage implements AutoCloseable {
         return context;
     }
 
-    /**
-     * 获取本次任务使用的运行时配置，供框架内部关联通知与任务配置。
-     *
-     * @return 运行时配置
-     */
-    public PlaywrightRuntimeConfig runtimeConfig() {
-        return config;
-    }
 
     @Override
     public void close() {
