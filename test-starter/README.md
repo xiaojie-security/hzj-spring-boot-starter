@@ -113,6 +113,41 @@ page.assertNoCaptcha(detector);   // 命中抛 HumanChallengeException，交给�
 
 只识别、不破解：滑块和点选必须真人在真实浏览器里完成。示例工程里 `/demo/captcha-check` 用本地 `fixtures/challenge.html` 演示命中，`/demo/retry-task` 用抛 `HumanChallengeException` 的方式模拟「人工在重试预算内解决了验证码」。
 
+### 分页任务：起止页码 + 断点续采
+
+分页任务用独立的 `PlaywrightPageTaskOptions`，不复用普通任务的 `PlaywrightTaskOptions`：普通任务只关心失败怎么办，分页还要关心从第几页抓到第几页。失败处理通过 `taskOptions` 组合进去，不重复定义。
+
+```java
+PlaywrightPageTaskOptions options = PlaywrightPageTaskOptions.builder()
+        .startPage(1)                 // 从第 1 页开始（续采时填断点页）
+        .endPage(10)                  // 抓到第 10 页；不知总数时填大值，靠空页停止
+        .pageInterval(2000)           // 每页之间停 2 秒
+        .stopOnEmptyPage(true)        // 采到 0 条视为最后一页
+        .taskOptions(PlaywrightTaskOptions.retryWait(2, 30_000, notifier))  // 单页重试预算
+        .build();
+
+PaginationResult<Item> result = playwrightService.paginate(options,
+        pageNo -> "https://example.com/search?q=耳机&page=" + pageNo,   // 站点知识：地址怎么拼
+        (page, pageNo) -> page.extract(".item").stream().map(Item::from).toList());  // 单页怎么采
+```
+
+失败不是异常，是返回值：
+
+```java
+if (result.isIncomplete()) {
+    // 已采到的数据照样在 result.getItems() 里，先落库
+    save(result.getItems());
+    // 下次把断点页写回 startPage 继续，不会从头重抓
+    resumeFrom(result.nextStartPage());
+}
+```
+
+- 单页重试：某一页失败按 `taskOptions` 预算就地重试，不重放已采页面；预算耗尽才停整轮。
+- 断点续采：`lastSuccessPage` 是最后一个采到数据的页，`nextStartPage()` 即下次起点。
+- 每页明细在 `result.getPages()`（页码、条数、尝试次数、耗时、失败原因），通知里额外带 `pageNo`。
+
+示例：`/demo/paginate?start=1&end=6` 会抓到第 3 页、第 4 页发现空数据即结束；`/demo/paginate?start=1&end=6&breakPage=2&retries=1` 模拟第 2 页加载失败，返回 `lastSuccessPage=1`、`nextStartPage=2`，再用 `start=2` 调用即可接着采。
+
 ### 层次三：站点业务层（SiteAdapter）——针对某个网站的专门适配
 
 这是「爬取淘宝 / 京东这类平台」的正确落点。
@@ -157,6 +192,8 @@ playwright:
 | `GET /demo/notify-fail` | 传入示例通知器并主动抛错，验证任务级异常通知 |
 | `GET /demo/retry-task?failTimes=2&retries=3&intervalMs=300` | 任务选项：失败通知 + 等待重试，人工"解决"后继续 |
 | `GET /demo/captcha-check?url=...` | 人机校验检测，默认用本地 challenge.html |
+| `GET /demo/paginate?start=1&end=6` | 分页采集：抓到空页自动结束，返回断点页 |
+| `GET /demo/paginate?start=1&end=6&breakPage=2&retries=1` | 分页中途失败：停在断点，再用 `start=2` 续采 |
 | `GET /demo/notifications` | 查看示例通知器收到的通知摘要 |
 
 实测结果：

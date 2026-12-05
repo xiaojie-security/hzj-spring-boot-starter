@@ -21,6 +21,7 @@
 | 安全红线内置 | 凭据不采集不回显、页面内容视为数据、高风险动作经 `ActionGuard` |
 | 异常可观测 | 任务异常经 `TaskNotifier` 扩展点分发，通知渠道由接入方实现 |
 | 失败可容错 | `PlaywrightTaskOptions` 提供中断 / 等待重试两种策略，重试重建上下文 |
+| 分页可续采 | `PlaywrightPageTaskOptions` 声明起止页码，失败停在断点，`nextStartPage()` 续采 |
 | 可被替换 | 所有 Bean 均有 `@ConditionalOnMissingBean`，Provider 由使用方提供 |
 
 ---
@@ -349,6 +350,39 @@ String reason = page.detectCaptcha(detector);   // 只要结果，不抛
 
 注意：验证码频繁出现通常说明账号或访问模式已被风控标记，正确做法是降频、复用登录态、必要时人工处理，而不是提高重试次数硬闯。
 
+### 6.6 分页采集：起止页码 + 断点续采
+
+分页任务用独立的 `PlaywrightPageTaskOptions`，不复用 `PlaywrightTaskOptions`：普通任务只关心「一次执行失败怎么办」，分页还要关心页码范围、页间隔、空页是否算结束。失败处理本身是同一套语义，因此不重复定义，而是通过 `taskOptions` 组合进去。
+
+```java
+PlaywrightPageTaskOptions options = PlaywrightPageTaskOptions.builder()
+        .startPage(1)                       // 从第 1 页开始
+        .endPage(10)                        // 抓到第 10 页；不知道总数时填大值靠空页停止
+        .pageInterval(2000)                 // 每页之间停 2 秒
+        .stopOnEmptyPage(true)              // 采到 0 条即视为最后一页
+        .taskOptions(PlaywrightTaskOptions.retryWait(2, 30_000, notifier))  // 单页重试预算
+        .build();
+
+PaginationResult<Item> result = service.paginate(options,
+        pageNo -> "https://example.com/search?q=耳机&page=" + pageNo,       // 站点知识
+        (page, pageNo) -> page.assertNoCaptcha(detector)                     // 单页知识
+                .extract(".item").stream().map(Item::from).toList());
+```
+
+三条约定：
+
+| 约定 | 表现 |
+| --- | --- |
+| 单页重试 | 某一页失败按 `taskOptions` 预算就地重试，复用同一个 Context，不重放已采页面 |
+| 断点续采 | 失败即停止本轮，`lastSuccessPage` 记断点，`nextStartPage()` 就是下次的 `startPage` |
+| 失败不抛异常 | 结果 `completed=false`，已采数据照样返回，落库与续采由调用方决定 |
+
+`PaginationResult` 同时给出每页明细 `pages`（页码、条数、尝试次数、耗时、失败原因）以及与通知一致的 `taskId`；通知消息多带一个 `pageNo`，运营能直接看出「第 3 页崩了」而不是「任务崩了」。
+
+空页语义：`stopOnEmptyPage=true` 时采到 0 条即结束，且**不计为成功页**，续采仍从该页校验一次，避免把「翻到末页」误记成断点。`stopOnEmptyPage=false` 用于列表中间允许出现空档的站点，会一直翻到 `endPage`。
+
+注意：等待页间隔和单页重试都会阻塞当前线程，整轮分页请放到专用线程池；`PaginationResult` 只是断点凭据，落地持久化由业务自己写（通常是「页号 + 已采主键」两列）。
+
 ---
 
 ## 7. 一次采集的调用链
@@ -415,6 +449,7 @@ sequenceDiagram
 | 安全策略 | 实现 `ActionGuard` Bean | 弹窗确认、审批流、审计日志、MFA |
 | 异常通知 | 实现 `TaskNotifier`，在 `PlaywrightTaskOptions` 中传入 | 企业微信/钉钉/邮件告警、验证码触发提示人工介入 |
 | 失败策略 | `PlaywrightTaskOptions`（中断 / 等待重试 + 次数 + 间隔） | 验证码等待人工、网络抖动重试 |
+| 分页采集 | `PlaywrightPageTaskOptions` + `service.paginate(...)`，页码地址与选择器由平台模块提供 | 商品列表页、订单列表、搜索结果翻页、断点续采 |
 | 校验识别 | `CaptchaDetector`（关键词 / 选择器 / URL 特征） | 站点专属校验页识别 |
 | 浏览器管理 | 提供 `BrowserManager` Bean | 自定义连接池 / 多 Browser 实例 |
 | 采集服务 | 提供 `PlaywrightService` Bean | 增加业务专属采集方法 |
@@ -461,7 +496,8 @@ mvn -f playwright-spring-boot-starter/pom.xml test -Dplaywright.smoke=true
 - 通知测试覆盖：传入通知器时触发、未传通知器不触发、通知器失败降级、页面创建失败、异常透传、URL 脱敏、重试各次尝试的序号与预算。
 - 重试测试覆盖：中断策略只执行一次、重试直至成功、预算耗尽抛最后一次异常、非法参数归一、通知器失败仍重试、等待时长生效、线程中断立即放弃并恢复中断标志。
 - 检测测试覆盖：URL 特征、选择器、可见文案三路命中，未命中返回空，非法选择器跳过，检测异常按未命中处理。
-- 当前结果：**30 项测试，29 通过、1 项真实浏览器冒烟测试默认跳过**（`-Dplaywright.smoke=true` 时启用）。
+- 分页测试覆盖：整段页码采集、起始页生效、单页重试后继续、重试耗尽停在断点、空页停止、空页不停止、末页早于起始页归一。
+- 当前结果：**37 项测试，36 通过、1 项真实浏览器冒烟测试默认跳过**（`-Dplaywright.smoke=true` 时启用）。
 
 ---
 
@@ -491,7 +527,10 @@ playwright-spring-boot-starter/
 │   │   ├── task/                                    # 通知 → 等待 → 重试
 │   │   │   ├── TaskRetrySupport.java
 │   │   │   └── TaskAttemptContext.java
-│   │   ├── entity/                                  # 快照、采集结果、通知与任务选项实体
+│   │   ├── pagination/                              # 分页遍历与单页采集扩展点
+│   │   │   ├── PaginationSupport.java
+│   │   │   └── PageCollector.java
+│   │   ├── entity/                                  # 快照、采集结果、通知、任务选项与分页结果实体
 │   │   └── enums/                                   # ActionRisk / FailureStrategy
 │   └── exception/                                   # PlaywrightStarterException / HumanChallengeException
 ├── src/main/resources/script/                       # 6 段内置采集 JS（独立文件）
