@@ -74,4 +74,12 @@ public class TaskNotification {
      * 下一次重试前的等待时长（毫秒），{@code willRetry=false} 时无意义。
      */
     private long retryDelayMillis;
+
+    /**
+     * 分页任务的页码；普通任务为 null。
+     *
+     * <p>有了它，运营看到通知就知道是「第 3 页崩了」而不是「任务崩了」，
+     * 断点续采也能直接对上。</p>
+     */
+    private Integer pageNo;
 }

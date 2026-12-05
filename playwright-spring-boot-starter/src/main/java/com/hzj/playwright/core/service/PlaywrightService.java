@@ -3,15 +3,19 @@ package com.hzj.playwright.core.service;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.LinkInfo;
 import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.entity.PaginationResult;
+import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.core.page.PlaywrightPage;
+import com.hzj.playwright.core.pagination.PageCollector;
 
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntFunction;
 
 /**
  * Playwright 采集服务，对外暴露"打开页面即采集"的一行式 API。
@@ -76,6 +80,26 @@ public interface PlaywrightService {
      * @param action  页面流程
      */
     void run(PlaywrightTaskOptions options, Consumer<PlaywrightPage> action);
+
+    /**
+     * 按页码区间分页采集，整个分页过程复用同一个页面与上下文。
+     *
+     * <p>翻页地址由 {@code urlAt} 提供（站点知识），单页怎么采由 {@code collector} 提供；
+     * 页间隔、单页重试、空页停止、失败通知都由 {@link PlaywrightPageTaskOptions} 控制。</p>
+     *
+     * <p>失败以返回值表达而不是抛异常：{@code completed=false} 表示提前中断，
+     * {@code lastSuccessPage} 是断点，把它对应的 {@code nextStartPage()} 写回
+     * 下一次的 {@code startPage} 即可断点续采，不会从头重抓。</p>
+     *
+     * @param options   分页选项，为空时按「只采第 1 页」处理
+     * @param urlAt     页码到地址的映射
+     * @param collector 单页采集器
+     * @param <T>       单条数据模型
+     * @return 采集结果与断点信息
+     */
+    <T> PaginationResult<T> paginate(PlaywrightPageTaskOptions options,
+                                     IntFunction<String> urlAt,
+                                     PageCollector<T> collector);
 
     /**
      * 新建页面并打开 URL，调用方负责关闭。

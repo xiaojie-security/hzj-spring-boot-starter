@@ -4,9 +4,13 @@ import com.hzj.playwright.core.client.BrowserManager;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.LinkInfo;
 import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.entity.PaginationResult;
+import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.core.page.PlaywrightPage;
+import com.hzj.playwright.core.pagination.PageCollector;
+import com.hzj.playwright.core.pagination.PaginationSupport;
 import com.hzj.playwright.core.service.PlaywrightService;
 import com.hzj.playwright.core.task.TaskRetrySupport;
 
@@ -16,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntFunction;
 
 /**
  * 默认采集服务实现，所有采集方法都通过 {@link BrowserManager#execute} 使用独立页面。
@@ -56,6 +61,19 @@ public class DefaultPlaywrightService implements PlaywrightService {
     @Override
     public void run(PlaywrightTaskOptions options, Consumer<PlaywrightPage> action) {
         browserManager.run(options, action);
+    }
+
+    @Override
+    public <T> PaginationResult<T> paginate(PlaywrightPageTaskOptions options,
+                                            IntFunction<String> urlAt,
+                                            PageCollector<T> collector) {
+        Objects.requireNonNull(urlAt, "分页地址生成器不能为空");
+        Objects.requireNonNull(collector, "页面采集器不能为空");
+        PlaywrightPageTaskOptions effective = options == null
+                ? PlaywrightPageTaskOptions.of(1, 1)
+                : options;
+        return browserManager.execute(effective.getTaskOptions(),
+                page -> PaginationSupport.run(effective, urlAt, collector, page));
     }
 
     @Override
