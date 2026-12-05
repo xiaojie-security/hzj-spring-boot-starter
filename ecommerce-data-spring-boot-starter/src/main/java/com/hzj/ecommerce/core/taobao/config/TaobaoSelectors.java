@@ -1,0 +1,100 @@
+package com.hzj.ecommerce.core.taobao.config;
+
+import lombok.Data;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 淘宝站点知识：URL 模板、选择器、验证码特征。
+ *
+ * <p>这些值全部来自页面结构，随淘宝改版而变化，因此集中在一个可替换的配置对象里，
+ * 而不是散落在适配器代码中。业务侧可以在启动时 {@code new TaobaoSelectors()} 后
+ * 用 setter 覆盖任意一项，再传给 {@code TaobaoSiteAdapter}，无需改代码发版。</p>
+ *
+ * <p><b>默认值需要在真实页面上校准：</b>淘宝列表页与详情页结构变动频繁，
+ * 首次接入建议先用 {@code snapshot(url)} 或 {@code extract(url, itemSelector)}
+ * 确认选择器命中，再正式跑采集。</p>
+ */
+@Data
+public class TaobaoSelectors {
+
+    /**
+     * 搜索地址模板。占位符：{@code {keyword}} 已 URL 编码的关键词，
+     * {@code {offset}} 偏移量（= (页码 - 1) × pageSize），{@code {page}} 页码。
+     */
+    private String searchUrlTemplate = "https://s.taobao.com/search?q={keyword}&s={offset}";
+
+    /**
+     * 每页商品数，淘宝列表页按 44 条一页分页。
+     */
+    private int pageSize = 44;
+
+    /**
+     * 商品列表项选择器。同时覆盖老版 {@code .items .item} 与内容区结构。
+     */
+    private String itemSelector = ".items .item, #content_items .item";
+
+    /**
+     * 等待列表项出现的超时（毫秒）。等不到视为「空页」继续翻页，避免用全局 30 秒超时卡住整轮。
+     */
+    private double itemWaitMillis = 8000;
+
+    /**
+     * 是否等待列表项出现。页面靠纯 JS 渲染且首屏慢时可调大 {@link #itemWaitMillis}。
+     */
+    private boolean waitForItems = true;
+
+    /**
+     * 「没有找到相关宝贝」这类空结果标记选择器。
+     *
+     * <p>用于区分「真的没有结果」和「选择器失效」：两者都是 0 条，但后者必须报错，
+     * 否则分页会被误判为正常结束，静默丢数据。</p>
+     */
+    private String emptyResultSelector = ".search-noresult, .no-result, .noresult, .search-no-result";
+
+    /**
+     * 详情页标题选择器。
+     */
+    private String detailTitleSelector = ".tb-main-title, h1[data-title], h1";
+
+    /**
+     * 详情页价格选择器（天猫 .tm-price / 淘宝 .tb-rmb-num）。
+     */
+    private String detailPriceSelector = ".tm-price, .tb-rmb-num";
+
+    /**
+     * 详情页店铺名选择器。
+     */
+    private String detailShopSelector = ".tb-shop-name a, .slogo-shopname, .shop-name-link";
+
+    /**
+     * 详情页主图选择器。
+     */
+    private String detailImageSelector = "#J_ImgBooth, .tb-booth img, .main-img img";
+
+    /**
+     * 验证码 / 滑块容器选择器，命中任意一个即判定为人机校验。
+     */
+    private List<String> captchaSelectors = new ArrayList<>(List.of(
+            "#nc_1_wrapper",
+            ".nc-container",
+            "#baxia-dialog-content",
+            "#J_CheckCode"));
+
+    /**
+     * 验证码 URL 特征（大小写不敏感的包含匹配）。
+     */
+    private List<String> captchaUrlPatterns = new ArrayList<>(List.of(
+            "punish",
+            "sec.taobao.com"));
+
+    /**
+     * 默认配置。
+     *
+     * @return 带默认值的选择器配置
+     */
+    public static TaobaoSelectors defaults() {
+        return new TaobaoSelectors();
+    }
+}

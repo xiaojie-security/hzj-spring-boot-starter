@@ -1,0 +1,542 @@
+package com.hzj.ecommerce.core.taobao.adapter;
+
+import com.hzj.ecommerce.adapter.AbstractSiteAdapter;
+import com.hzj.ecommerce.core.taobao.config.TaobaoSelectors;
+import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
+import com.hzj.ecommerce.domain.entity.ProductItem;
+import com.hzj.playwright.core.entity.ExtractedElement;
+import com.hzj.playwright.core.entity.PaginationResult;
+import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
+import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
+import com.hzj.playwright.core.guard.CaptchaDetector;
+import com.hzj.playwright.core.page.PlaywrightPage;
+import com.hzj.playwright.core.service.PlaywrightService;
+import com.hzj.playwright.exception.PlaywrightStarterException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 淘宝站点适配器：把淘宝搜索页 / 详情页翻译成统一商品模型 {@link ProductItem}。
+ *
+ * <h2>只做适配，不做绕过</h2>
+ * <ul>
+ *     <li>验证码、滑块只识别不破解：命中后抛 {@code HumanChallengeException}，
+ *         交给 {@code PlaywrightTaskOptions.RETRY_WAIT} 通知人工并阻塞等待；</li>
+ *     <li>登录态失效抛 {@link TaobaoLoginRequiredException}，提示人工登录并更新 storageState；</li>
+ *     <li>翻页节奏由调用方控制，本类只按页码拼地址，不并发、不加速。</li>
+ * </ul>
+ *
+ * <h2>使用方式</h2>
+ * <pre>{@code
+ * TaobaoSiteAdapter taobao = new TaobaoSiteAdapter(playwrightService);
+ *
+ * // 单页
+ * List<ProductItem> page1 = taobao.search("耳机", 1);
+ *
+ * // 分页 + 单页重试 + 人工介入通知，失败时用结果里的断点续采
+ * PaginationResult<ProductItem> result = taobao.searchPages("耳机",
+ *         PlaywrightPageTaskOptions.retryWait(1, 10, 2,
+ *                 Duration.ofMinutes(2), wecomNotifier));
+ * if (result.isIncomplete()) {
+ *     save(result.getItems());          // 已采到的照样落库
+ *     resumeFrom(result.nextStartPage());
+ * }
+ * }</pre>
+ *
+ * <h2>字段来源</h2>
+ * <p>列表页优先读淘宝挂在商品节点上的 {@code data-*}（data-nid / data-title / data-price /
+ * data-sales / data-nick / data-sellerLoc / data-category / data-pic），缺失时退回 href 里的
+ * 商品 ID 与 title 属性，并把链接补全为 https 绝对地址。选择器与验证码特征集中在
+ * {@link TaobaoSelectors}，改版时只改配置。</p>
+ *
+ * <p><b>上线前务必校准选择器</b>：先用 {@code snapshot(url)} 或
+ * {@code extract(url, itemSelector)} 确认命中，再跑正式采集。淘宝列表页改版频繁，
+ * 选择器失效时本类会显式抛错，而不是静默返回 0 条。</p>
+ */
+public class TaobaoSiteAdapter extends AbstractSiteAdapter {
+
+    /**
+     * 站点短码，写入 {@code ProductItem.siteId}。
+     */
+    public static final String SITE_ID = "taobao";
+
+    /**
+     * 站点名称，写入 {@code ProductItem.siteName}。
+     */
+    public static final String SITE_NAME = "淘宝";
+
+    private static final Logger log = LoggerFactory.getLogger(TaobaoSiteAdapter.class);
+
+    /**
+     * 登录页域名特征，命中即认为登录态失效。
+     */
+    private static final List<String> LOGIN_HOSTS = List.of("login.taobao.com", "login.tmall.com");
+
+    /**
+     * 商品 ID：详情页地址里的 {@code id=} 参数。
+     */
+    private static final Pattern ITEM_ID_PATTERN = Pattern.compile("[?&]id=(\\d+)");
+
+    /**
+     * 从商品节点内部 HTML 里兜底找商品链接。
+     */
+    private static final Pattern HREF_PATTERN = Pattern.compile("href=\"([^\"]+)\"");
+
+    private final TaobaoSelectors selectors;
+    private final CaptchaDetector captchaDetector;
+
+    /**
+     * 使用默认选择器与默认验证码检测器。
+     *
+     * @param playwrightService 通用采集服务
+     */
+    public TaobaoSiteAdapter(PlaywrightService playwrightService) {
+        this(playwrightService, null, null);
+    }
+
+    /**
+     * 自定义选择器与验证码检测器。
+     *
+     * @param playwrightService 通用采集服务
+     * @param selectors         站点选择器，为空时用 {@link TaobaoSelectors#defaults()}
+     * @param captchaDetector   验证码检测器，为空时按选择器里的特征构建
+     */
+    public TaobaoSiteAdapter(PlaywrightService playwrightService,
+                             TaobaoSelectors selectors,
+                             CaptchaDetector captchaDetector) {
+        super(playwrightService);
+        this.selectors = selectors == null ? TaobaoSelectors.defaults() : selectors;
+        this.captchaDetector = captchaDetector == null ? buildDetector(this.selectors) : captchaDetector;
+    }
+
+    @Override
+    public String siteId() {
+        return SITE_ID;
+    }
+
+    @Override
+    public String siteName() {
+        return SITE_NAME;
+    }
+
+    /**
+     * 搜索地址：偏移量按「页码 - 1」乘以每页条数计算。
+     */
+    @Override
+    protected String searchUrl(String keyword, int pageNo) {
+        String encoded = URLEncoder.encode(keyword == null ? "" : keyword, StandardCharsets.UTF_8)
+                .replace("+", "%20");
+        int safePage = Math.max(1, pageNo);
+        int offset = (safePage - 1) * Math.max(1, selectors.getPageSize());
+        return selectors.getSearchUrlTemplate()
+                .replace("{keyword}", encoded)
+                .replace("{offset}", String.valueOf(offset))
+                .replace("{page}", String.valueOf(safePage));
+    }
+
+    @Override
+    protected String itemSelector() {
+        return selectors.getItemSelector();
+    }
+
+    // ------------------------------------------------------------------
+    // 列表采集
+    // ------------------------------------------------------------------
+
+    /**
+     * 采集单页搜索结果。
+     *
+     * @param keyword 关键词
+     * @param pageNo  页码，从 1 开始
+     * @return 统一商品列表
+     */
+    @Override
+    public List<ProductItem> search(String keyword, int pageNo) {
+        return search(keyword, pageNo, null);
+    }
+
+    /**
+     * 采集单页搜索结果，失败时按任务选项通知 / 等待 / 重试。
+     *
+     * @param keyword     关键词
+     * @param pageNo      页码，从 1 开始
+     * @param taskOptions 任务选项，可为空（为空时失败直接抛出）
+     * @return 统一商品列表
+     */
+    public List<ProductItem> search(String keyword, int pageNo, PlaywrightTaskOptions taskOptions) {
+        Function<PlaywrightPage, List<ProductItem>> action = page -> {
+            page.open(searchUrl(keyword, pageNo));
+            return parseCurrentPage(page, pageNo);
+        };
+        return taskOptions == null
+                ? playwrightService.execute(action)
+                : playwrightService.execute(taskOptions, action);
+    }
+
+    /**
+     * 按页码区间分页采集：单页失败按选项预算重试，失败时返回断点而不抛异常。
+     *
+     * <p>淘宝在超出结果集时会重复返回上一页，因此这里按 {@code siteId + itemId} 去重：
+     * 某一页如果全是已采过的商品，会被当作「没有新数据」，配合
+     * {@code stopOnEmptyPage=true} 自然结束遍历，不会一直翻到 {@code endPage}。</p>
+     *
+     * @param keyword 关键词
+     * @param options 分页选项，可为空（等价于只采第 1 页）
+     * @return 采集结果与断点信息
+     */
+    public PaginationResult<ProductItem> searchPages(String keyword, PlaywrightPageTaskOptions options) {
+        Set<String> seen = new HashSet<>();
+        PaginationResult<ProductItem> result = playwrightService.paginate(options,
+                pageNo -> searchUrl(keyword, pageNo),
+                (page, pageNo) -> retainNew(parseCurrentPage(page, pageNo), seen));
+        int rawTotal = result.getPages().stream()
+                .mapToInt(PaginationResult.PageStat::getItemCount)
+                .sum();
+        if (rawTotal > result.getItems().size()) {
+            log.info("淘宝分页去重: 原始 {} 条，去重后 {} 条", rawTotal, result.getItems().size());
+        }
+        return result;
+    }
+
+    /**
+     * 按起止页码分页采集，其余选项取默认值（页间隔 2 秒、空页停止、失败即中断）。
+     *
+     * @param keyword   关键词
+     * @param startPage 起始页（含）
+     * @param endPage   最终页（含）
+     * @return 采集结果与断点信息
+     */
+    public PaginationResult<ProductItem> searchPages(String keyword, int startPage, int endPage) {
+        return searchPages(keyword, PlaywrightPageTaskOptions.of(startPage, endPage));
+    }
+
+    /**
+     * 解析当前已打开的列表页。
+     *
+     * <p>包内可见，便于用 Mock 页面验证映射与字段来源；子类也可复用。</p>
+     *
+     * @param page   已导航到列表页的页面
+     * @param pageNo 当前页码
+     * @return 本页商品；确实没有结果时返回空列表
+     */
+    protected List<ProductItem> parseCurrentPage(PlaywrightPage page, int pageNo) {
+        assertHumanGate(page);
+        List<ExtractedElement> elements = waitItems(page);
+        List<ProductItem> items = new ArrayList<>(elements.size());
+        for (ExtractedElement element : elements) {
+            ProductItem item = mapItem(element);
+            if (item == null) {
+                continue;
+            }
+            applySource(item, pageNo);
+            if (item.isValid()) {
+                items.add(item);
+            }
+        }
+        if (items.isEmpty() && !isEmptyResultPage(page)) {
+            throw new PlaywrightStarterException("淘宝列表页未匹配到商品元素，选择器可能已失效: "
+                    + selectors.getItemSelector());
+        }
+        return items;
+    }
+
+    /**
+     * 把列表项元素映射为统一商品模型。
+     */
+    @Override
+    protected ProductItem mapItem(ExtractedElement element) {
+        if (element == null) {
+            return null;
+        }
+        String href = firstNotBlank(attr(element, "href"), hrefFromHtml(element.getHtml()));
+        String url = absoluteUrl(href);
+        String itemId = firstNotBlank(attr(element, "data-nid"), itemIdFromUrl(url));
+        String title = firstNotBlank(attr(element, "data-title"), attr(element, "title"));
+        if (itemId == null && url == null && title == null) {
+            return null;
+        }
+
+        String priceText = attr(element, "data-price");
+        String salesText = attr(element, "data-sales");
+
+        ProductItem item = ProductItem.builder()
+                .itemId(itemId)
+                .title(title)
+                .url(url)
+                .imageUrl(absoluteUrl(firstNotBlank(attr(element, "data-pic"), attr(element, "src"))))
+                .price(parsePrice(priceText))
+                .salesCount(parseCount(salesText))
+                .salesCountText(trimToNull(salesText))
+                .shopName(trimToNull(attr(element, "data-nick")))
+                .location(trimToNull(attr(element, "data-sellerLoc")))
+                .category(trimToNull(attr(element, "data-category")))
+                .build();
+        if (item.getPrice() == null) {
+            item.putExtra("data-price", trimToNull(priceText));
+        }
+        collectTags(element, item);
+        return item;
+    }
+
+    // ------------------------------------------------------------------
+    // 详情采集
+    // ------------------------------------------------------------------
+
+    /**
+     * 采集商品详情。
+     *
+     * @param url 商品详情页地址
+     * @return 商品详情
+     */
+    @Override
+    public ProductItem detail(String url) {
+        return detail(url, null);
+    }
+
+    /**
+     * 采集商品详情，失败时按任务选项通知 / 等待 / 重试。
+     *
+     * @param url         商品详情页地址
+     * @param taskOptions 任务选项，可为空
+     * @return 商品详情
+     */
+    public ProductItem detail(String url, PlaywrightTaskOptions taskOptions) {
+        Function<PlaywrightPage, ProductItem> action = page -> {
+            page.open(url);
+            assertHumanGate(page);
+            ProductItem item = new ProductItem();
+            applySource(item, null);
+            item.setUrl(page.url());
+            item.setItemId(itemIdFromUrl(page.url()));
+            String title = firstText(page, selectors.getDetailTitleSelector());
+            item.setTitle(title != null ? title : trimToNull(page.title()));
+            item.setPrice(parsePrice(firstText(page, selectors.getDetailPriceSelector())));
+            item.setShopName(firstText(page, selectors.getDetailShopSelector()));
+            item.setImageUrl(imageSrc(page, selectors.getDetailImageSelector()));
+            return item;
+        };
+        return taskOptions == null
+                ? playwrightService.execute(action)
+                : playwrightService.execute(taskOptions, action);
+    }
+
+    // ------------------------------------------------------------------
+    // 人机校验与登录
+    // ------------------------------------------------------------------
+
+    /**
+     * 人机校验前置断言：先判登录失效，再判验证码。
+     *
+     * @param page 页面
+     */
+    protected void assertHumanGate(PlaywrightPage page) {
+        String url = page.url();
+        if (isLoginUrl(url)) {
+            throw new TaobaoLoginRequiredException(
+                    "淘宝登录态失效或未登录，请人工完成登录并更新 storageState，当前地址: "
+                            + safeUrl(url));
+        }
+        page.assertNoCaptcha(captchaDetector);
+    }
+
+    /**
+     * 是否为登录页地址。
+     *
+     * @param url 页面地址
+     * @return true 表示需要重新登录
+     */
+    protected boolean isLoginUrl(String url) {
+        if (url == null) {
+            return false;
+        }
+        String lower = url.toLowerCase(Locale.ROOT);
+        for (String host : LOGIN_HOSTS) {
+            if (lower.contains(host)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------------
+    // 内部工具
+    // ------------------------------------------------------------------
+
+    /**
+     * 等待列表项出现；等不到时先复查验证码，再按空页处理。
+     */
+    private List<ExtractedElement> waitItems(PlaywrightPage page) {
+        if (selectors.isWaitForItems()) {
+            try {
+                page.waitForSelector(selectors.getItemSelector(), selectors.getItemWaitMillis());
+            } catch (RuntimeException e) {
+                // 列表没出现可能是验证码弹层挡住了，先确认一次
+                assertHumanGate(page);
+                log.debug("等待淘宝列表项超时，按空页处理: {}", selectors.getItemSelector());
+                return List.of();
+            }
+        }
+        return page.extract(selectors.getItemSelector());
+    }
+
+    /**
+     * 是否真的是「没有结果」页：有标记节点，或正文明确提示没找到。
+     */
+    private boolean isEmptyResultPage(PlaywrightPage page) {
+        if (!page.extract(selectors.getEmptyResultSelector()).isEmpty()) {
+            return true;
+        }
+        try {
+            String body = page.text();
+            return body != null && (body.contains("没有找到") || body.contains("抱歉，没有"));
+        } catch (RuntimeException e) {
+            log.debug("判断淘宝空结果页失败", e);
+            return false;
+        }
+    }
+
+    /**
+     * 只保留本页新出现的商品，跨页重复的直接丢弃。
+     */
+    private List<ProductItem> retainNew(List<ProductItem> items, Set<String> seen) {
+        if (items.isEmpty()) {
+            return items;
+        }
+        List<ProductItem> fresh = new ArrayList<>(items.size());
+        for (ProductItem item : items) {
+            if (seen.add(item.dedupeKey())) {
+                fresh.add(item);
+            }
+        }
+        return fresh;
+    }
+
+    /**
+     * 按商品标签关键词补充 tags。
+     */
+    private void collectTags(ExtractedElement element, ProductItem item) {
+        String source = (element.getText() == null ? "" : element.getText())
+                + (element.getHtml() == null ? "" : element.getHtml());
+        addTagIfContains(item, source, "包邮", "包邮");
+        addTagIfContains(item, source, "天猫", "天猫");
+        addTagIfContains(item, source, "tmall", "天猫");
+        addTagIfContains(item, source, "旗舰店", "旗舰店");
+    }
+
+    private void addTagIfContains(ProductItem item, String source, String keyword, String tag) {
+        if (source.toLowerCase(Locale.ROOT).contains(keyword.toLowerCase(Locale.ROOT))
+                && !item.getTags().contains(tag)) {
+            item.getTags().add(tag);
+        }
+    }
+
+    /**
+     * 详情页主图地址。
+     */
+    private String imageSrc(PlaywrightPage page, String selector) {
+        List<ExtractedElement> elements = page.extract(selector);
+        return elements.isEmpty() ? null : absoluteUrl(attr(elements.get(0), "src"));
+    }
+
+    /**
+     * 商品节点本身没有 href 时，从内部 HTML 里兜底找详情链接。
+     *
+     * @param html 商品节点内部 HTML
+     * @return 详情链接，未找到返回 null
+     */
+    protected String hrefFromHtml(String html) {
+        if (html == null || html.isEmpty()) {
+            return null;
+        }
+        Matcher matcher = HREF_PATTERN.matcher(html);
+        String fallback = null;
+        while (matcher.find()) {
+            String href = matcher.group(1).replace("&amp;", "&");
+            if (href.contains("item.taobao.com") || href.contains("detail.tmall.com")) {
+                return href;
+            }
+            if (fallback == null && href.contains("id=")) {
+                fallback = href;
+            }
+        }
+        return fallback;
+    }
+
+    /**
+     * 从详情地址提取商品 ID。
+     *
+     * @param url 详情地址
+     * @return 商品 ID，未匹配返回 null
+     */
+    protected String itemIdFromUrl(String url) {
+        if (url == null) {
+            return null;
+        }
+        Matcher matcher = ITEM_ID_PATTERN.matcher(url);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    /**
+     * 协议相对地址与站内相对地址补全为 https 绝对地址。
+     *
+     * @param raw 原始地址
+     * @return 绝对地址，空值返回 null
+     */
+    protected String absoluteUrl(String raw) {
+        String value = trimToNull(raw);
+        if (value == null) {
+            return null;
+        }
+        if (value.startsWith("//")) {
+            return "https:" + value;
+        }
+        if (value.startsWith("/")) {
+            return "https://item.taobao.com" + value;
+        }
+        return value;
+    }
+
+    /**
+     * 返回第一个非空白字符串，全部为空时返回 null。
+     */
+    private static String firstNotBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value.trim();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 去掉 query，异常信息里不带 token / 跟踪参数。
+     */
+    private static String safeUrl(String url) {
+        if (url == null) {
+            return "未知地址";
+        }
+        int index = url.indexOf('?');
+        return index < 0 ? url : url.substring(0, index);
+    }
+
+    /**
+     * 按淘宝的验证码特征构建检测器；关键词沿用 starter 默认值。
+     */
+    private static CaptchaDetector buildDetector(TaobaoSelectors selectors) {
+        return CaptchaDetector.builder()
+                .selectors(selectors.getCaptchaSelectors())
+                .urlPatterns(selectors.getCaptchaUrlPatterns())
+                .build();
+    }
+}
