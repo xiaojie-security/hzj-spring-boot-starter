@@ -1,12 +1,11 @@
-package com.hzj.teststarter;
+package com.hzj.test;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
-
 @SpringBootApplication
-public class App {
+public class TestApplication {
     public static void main(String[] args) {
-        SpringApplication.run(App.class, args);
+        SpringApplication.run(TestApplication.class, args);
     }
 }

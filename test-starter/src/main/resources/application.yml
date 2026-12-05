@@ -1,0 +1,18 @@
+server:
+  port: 8088
+
+spring:
+  application:
+    name: test-starter
+
+# 纯 Provider 模式下，playwright.* 配置项只被本示例的 Provider Bean 读取，
+# Starter 本身不再绑定配置文件；真正来源由你实现的两个 Provider 决定。
+playwright:
+  headless: true
+  # 方式一（当前）：使用本机已安装的 Chrome，不需要内核，启动不下载
+  channel: chrome
+  # 方式二：已下载好内核时，清空 channel 并指定内核根目录，驱动直接从该目录读取
+  # channel: ""
+  # browsers-path: D:/ms-playwright
+  # 方式三：确实要驱动联网下载内核时才设为 true（默认 false）
+  # download-browser: true
