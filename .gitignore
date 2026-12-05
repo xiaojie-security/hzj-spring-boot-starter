@@ -26,7 +26,8 @@ replay_pid*
 # IntelliJ IDEA 工程目录
 .idea/
 !.idea/.gitignore
-test/
+# 仅忽略仓库根目录下的 test/，避免误伤各模块的 src/test/
+/test/
 */target/
 .mvn
 
