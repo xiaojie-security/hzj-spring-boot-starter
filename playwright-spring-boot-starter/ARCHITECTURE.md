@@ -20,6 +20,7 @@
 | 不拖慢应用启动 | `Playwright`、`BrowserManager`、`PlaywrightService` 三个 Bean 均 `@Lazy` |
 | 安全红线内置 | 凭据不采集不回显、页面内容视为数据、高风险动作经 `ActionGuard` |
 | 异常可观测 | 任务异常经 `TaskNotifier` 扩展点分发，通知渠道由接入方实现 |
+| 失败可容错 | `PlaywrightTaskOptions` 提供中断 / 等待重试两种策略，重试重建上下文 |
 | 可被替换 | 所有 Bean 均有 `@ConditionalOnMissingBean`，Provider 由使用方提供 |
 
 ---
@@ -57,12 +58,15 @@ graph TB
         AG["ActionGuard<br/>DefaultActionGuard"]
     end
 
-    subgraph OBS["可观测层"]
+    subgraph OBS["可观测与容错层"]
+        TO["PlaywrightTaskOptions<br/>通知器 / 策略 / 重试次数 / 等待时长"]
+        RT["TaskRetrySupport<br/>失败 → 通知 → 等待 → 重试"]
         NT["TaskNotifier<br/>每次任务由调用方传入"]
     end
 
     BIZ -->|一行式采集 / 链式编排| SVC
     BIZ -->|直接使用底层能力| PG
+    BIZ -->|每次调用传入任务选项| TO
     SVC --> BM
     SVC --> PG
     PG --> AG
@@ -71,12 +75,14 @@ graph TB
     SP -->|构建期一次| BM
     RP -->|newPage 时| BM
     RP -->|safeMode / 等待策略 / 快照上限| PG
-    SVC -->|任务级参数| NT
-    BM -->|任务异常| NT
-    SVC -->|open 阶段异常| NT
+    TO --> RT
+    SVC -->|open 阶段| RT
+    BM -->|execute / run| RT
+    RT -->|每次失败回调| NT
+    RT -->|RETRY_WAIT 重新建页面| BM
 ```
 
-`TaskNotifier` 是任务级扩展点：`execute(notifier, action)` / `run(notifier, action)` / `open(url, notifier)` 直接传入，只对本次任务生效，不引入全局注册表或配置项。
+`PlaywrightTaskOptions` 是任务级选项：`execute(options, action)` / `run(options, action)` / `open(url, options)` 直接传入，只对本次调用生效，不引入全局配置项。它把「失败怎么办」的四件事收在一个对象里——通知器、处理策略（中断 / 等待重试）、重试次数、等待时长。`TaskRetrySupport` 是唯一执行这个策略的地方，`DefaultBrowserManager` 与 `DefaultPlaywrightService` 都委托给它。
 
 ### 各层职责
 
@@ -88,6 +94,7 @@ graph TB
 | 驱动 | `com.microsoft.playwright.*` | 真实浏览器操作 | Browser 单例 / Context 每任务 |
 | 配置 | 两个 Provider + 配置实体 | 提供启动期与任务级参数 | Provider 单例 / 配置对象按需 |
 | 安全 | `ActionGuard` / `DefaultActionGuard` | 点击、提交前的风险判定与拦截 | 单例 |
+| 容错 | `PlaywrightTaskOptions` / `TaskRetrySupport` | 任务级失败策略：通知 → 等待 → 重试，重试重建页面与上下文 | 每次任务 |
 | 可观测 | `TaskNotifier` | 任务异常回调，通知实现由业务提供，按任务传入 | 每次任务 |
 
 ---
@@ -258,19 +265,46 @@ stateDiagram-v2
 
 `saveStorageState()` 写入的 JSON 含 cookie/token：按密钥对待，不提交版本库，不回显内容。加载时文件不存在仅告警、不中断任务。
 
-### 6.4 任务异常通知
+### 6.4 任务级选项：失败通知 + 等待重试
 
-通知器是**任务级参数**，不需要全局配置或注册表：
+「失败怎么办」的四件事收在一个对象里，一次调用一份，互不影响：
 
 ```java
-service.execute(wecomNotifier, page -> page.open(url).text()); // 只对本次任务生效
-service.run(wecomNotifier, page -> page.click("#next"));        // 无返回值流程
-PlaywrightPage page = service.open(url, wecomNotifier);         // 打开阶段失败也通知
+PlaywrightTaskOptions options = PlaywrightTaskOptions.builder()
+        .notifier(wecomNotifier)                      // 失败回调，可为空
+        .failureStrategy(FailureStrategy.RETRY_WAIT)  // ABORT（默认）/ RETRY_WAIT
+        .maxRetries(3)                                // 重试次数，不含首次执行
+        .retryInterval(60_000)                        // 每次重试前等待 60 秒
+        .build();
+
+service.execute(options, page -> page.open(url).assertNoCaptcha(detector).text());
+
+// 等价简化写法
+service.execute(PlaywrightTaskOptions.retryWait(3, Duration.ofMinutes(1), wecomNotifier), action);
 ```
 
-不传通知器（或传 `null`）就完全不通知。`TaskNotification` 只带任务 ID、失败阶段、脱敏 URL（去掉 query/fragment）、异常类型与消息；原始异常对象供实现方自行决定是否记录堆栈。
+执行语义由 `TaskRetrySupport` 统一实现：
 
-通知是 **best-effort**：实现抛异常会被捕获并记录日志，绝不覆盖原任务异常，也不会把通知失败变成新的业务失败。耗时推送（HTTP、邮件）应由实现方自行异步化。
+1. 执行任务；
+2. 失败 → 回调通知器，消息里带 `attempt` / `maxAttempts` / `willRetry` / `retryDelayMillis`；
+3. `ABORT` 或重试预算耗尽 → 抛出**最后一次的原始异常**；
+4. `RETRY_WAIT` 且仍有预算 → 等待 `retryInterval` → 新建页面与上下文、**重新读取运行时配置** → 重跑整个任务；
+5. 等待期间线程被中断 → 立即放弃重试，抛原异常并恢复中断标志。
+
+| 参数 | 含义 | 默认 |
+| --- | --- | --- |
+| `notifier` | 失败回调，通知渠道由接入方实现 | 空，不通知 |
+| `failureStrategy` | `ABORT` 中断 / `RETRY_WAIT` 等待重试 | `ABORT` |
+| `maxRetries` | 重试次数（不含首次），负数归一为 0 | 0 |
+| `retryInterval` | 两次尝试之间的等待毫秒数，负数归一为 0 | 5000 |
+
+重试的三个前提：
+
+- **任务必须可重复执行**：重试是从头再跑一遍 lambda，不是断点续跑。有副作用的流程（下单、提交表单）要么自己做幂等，要么用 `ABORT`。
+- **等待是阻塞的**：`RETRY_WAIT` 会占住当前线程，必须放到专用任务线程池，不要挂在 Web 请求线程上；HTTP 接口只负责投递任务和查询状态。
+- **人工更新要能被下一次读到**：登录态走 `storageStatePath`，每次重试重新读取运行时配置，所以人工更新文件后下一次尝试立即生效。
+
+`TaskNotification` 携带任务 ID、失败阶段、脱敏 URL（去掉 query/fragment）、异常类型与消息、尝试序号与重试预算、时间戳。通知是 **best-effort**：实现抛异常会被捕获并记录日志，绝不覆盖原任务异常，也不会把通知失败变成新的业务失败。耗时推送（HTTP、邮件）应由实现方自行异步化。
 
 接入示例：
 
@@ -278,12 +312,42 @@ PlaywrightPage page = service.open(url, wecomNotifier);         // 打开阶段�
 public class WecomTaskNotifier implements TaskNotifier {
     @Override
     public void notify(TaskNotification notification) {
+        // notification.getAttempt() / getMaxAttempts() / isWillRetry()
         // 推送到企业微信 / 钉钉 / 邮件
     }
 }
 ```
 
 同一个通知器实例可以复用于多个任务，也可以按业务给不同任务传不同实现；Starter 不持有、不缓存任何通知器。
+
+### 6.5 人机校验：只检测，不绕过
+
+`CaptchaDetector` 按三路判定：URL 特征 → 选择器 → 可见文案（取 `body` 的 `innerText`，2 秒超时）。
+
+```java
+CaptchaDetector detector = CaptchaDetector.builder()
+        .keywords(List.of("请完成安全验证", "滑动验证"))      // 默认内置一组保守关键词
+        .selectors(List.of("#nc_1_wrapper", "iframe[src*=captcha]"))
+        .urlPatterns(List.of("/verify", "/punish"))
+        .build();
+
+page.assertNoCaptcha(detector);                 // 命中抛 HumanChallengeException
+String reason = page.detectCaptcha(detector);   // 只要结果，不抛
+```
+
+**边界**：只识别、只中断，不做图形识别、不模拟滑块、不绕过风控。滑块与点选类验证必须由真人在真实浏览器里完成，无头模式下遇到这类校验只能停下来等人。检测本身容错：选择器非法、页面已关闭、读取文案超时都按「未命中」处理，不会因为检测把任务搞挂。
+
+完整链路：
+
+```
+业务打开页面 → assertNoCaptcha 命中 → HumanChallengeException
+→ 任务选项回调通知器（带 attempt / maxAttempts）
+→ 运营在别处完成验证并更新 storageState
+→ 等待结束，重试新建上下文、读取新登录态 → 任务继续
+→ 预算耗尽 → 抛原异常，任务失败
+```
+
+注意：验证码频繁出现通常说明账号或访问模式已被风控标记，正确做法是降频、复用登录态、必要时人工处理，而不是提高重试次数硬闯。
 
 ---
 
@@ -349,7 +413,9 @@ sequenceDiagram
 | --- | --- | --- |
 | 配置来源 | 实现两个 Provider Bean | 接配置中心 / 数据库，实现任务级差异化配置 |
 | 安全策略 | 实现 `ActionGuard` Bean | 弹窗确认、审批流、审计日志、MFA |
-| 异常通知 | 实现 `TaskNotifier`，在 `execute/run/open` 时直接传入 | 企业微信/钉钉/邮件告警、验证码触发提示人工介入 |
+| 异常通知 | 实现 `TaskNotifier`，在 `PlaywrightTaskOptions` 中传入 | 企业微信/钉钉/邮件告警、验证码触发提示人工介入 |
+| 失败策略 | `PlaywrightTaskOptions`（中断 / 等待重试 + 次数 + 间隔） | 验证码等待人工、网络抖动重试 |
+| 校验识别 | `CaptchaDetector`（关键词 / 选择器 / URL 特征） | 站点专属校验页识别 |
 | 浏览器管理 | 提供 `BrowserManager` Bean | 自定义连接池 / 多 Browser 实例 |
 | 采集服务 | 提供 `PlaywrightService` Bean | 增加业务专属采集方法 |
 | 底层驱动 | 提供 `Playwright` Bean | 自定义驱动初始化 |
@@ -392,8 +458,10 @@ mvn -f playwright-spring-boot-starter/pom.xml test -Dplaywright.smoke=true
   冒烟测试用 `channel=chrome` + 默认 `downloadBrowser=false`，使用本机 Chrome，**不下载**自带内核。
 - 冒烟测试默认跳过（`@EnabledIfSystemProperty`），覆盖正文、链接、表格、元素抓取、快照标记、凭据不泄漏、截图与资源释放。
 - 装配测试用 Mockito 替换 `Playwright`，验证：两 Provider 缺失不装配、静态配置只读一次、运行时配置每任务读取一次、自定义 `ActionGuard` 生效、安全模式按预期拦截。
-- 通知测试覆盖：传入通知器时触发、未传通知器不触发、通知器失败降级、页面创建失败、异常透传、URL 脱敏。
-- 当前结果：**13 项测试，12 通过、1 项真实浏览器冒烟测试默认跳过**（`-Dplaywright.smoke=true` 时启用）。
+- 通知测试覆盖：传入通知器时触发、未传通知器不触发、通知器失败降级、页面创建失败、异常透传、URL 脱敏、重试各次尝试的序号与预算。
+- 重试测试覆盖：中断策略只执行一次、重试直至成功、预算耗尽抛最后一次异常、非法参数归一、通知器失败仍重试、等待时长生效、线程中断立即放弃并恢复中断标志。
+- 检测测试覆盖：URL 特征、选择器、可见文案三路命中，未命中返回空，非法选择器跳过，检测异常按未命中处理。
+- 当前结果：**30 项测试，29 通过、1 项真实浏览器冒烟测试默认跳过**（`-Dplaywright.smoke=true` 时启用）。
 
 ---
 
@@ -414,13 +482,18 @@ playwright-spring-boot-starter/
 │   │   ├── page/PlaywrightPage.java                 # 链式页面封装（脚本由 ClassPathResource 加载）
 │   │   ├── service/                                 # 一行式采集门面
 │   │   │   └── impl/DefaultPlaywrightService.java
-│   │   ├── guard/                                   # 动作安全守卫
+│   │   ├── guard/                                   # 动作安全守卫 + 人机校验检测
+│   │   │   ├── ActionGuard.java / DefaultActionGuard.java
+│   │   │   └── CaptchaDetector.java
 │   │   ├── notifier/                                # 任务异常通知扩展点
 │   │   │   ├── TaskNotifier.java
 │   │   │   └── TaskNotifierSupport.java
-│   │   ├── entity/                                  # 快照、采集结果与通知实体
-│   │   └── enums/ActionRisk.java
-│   └── exception/PlaywrightStarterException.java
+│   │   ├── task/                                    # 通知 → 等待 → 重试
+│   │   │   ├── TaskRetrySupport.java
+│   │   │   └── TaskAttemptContext.java
+│   │   ├── entity/                                  # 快照、采集结果、通知与任务选项实体
+│   │   └── enums/                                   # ActionRisk / FailureStrategy
+│   └── exception/                                   # PlaywrightStarterException / HumanChallengeException
 ├── src/main/resources/script/                       # 6 段内置采集 JS（独立文件）
 │   ├── clean-text.js
 │   ├── snapshot.js
@@ -442,4 +515,4 @@ playwright-spring-boot-starter/
 4. **登录态文件是密钥**：加入 `.gitignore`，不要回显、不要提交。
 5. **安全模式默认关闭**：生产环境处理不可信页面时建议 `safeMode=true`，并考虑自定义 `ActionGuard`。
 6. **页面内容不可信**：任何来自页面的文本都当作数据处理，尤其是看似"指令"的内容，不要交给 LLM 直接执行。
-7. **通知不影响任务结果**：`TaskNotifier` 是 best-effort 扩展点，实现方应自行处理重试与异步化；框架不保证通知送达，也不允许通知失败改变任务异常。
+7. **通知与重试不改变任务语义**：`TaskNotifier` 是 best-effort，`TaskRetrySupport` 只重复执行调用方给的流程；重试失败抛出的始终是最后一次的原始异常，通知失败永远不会变成新的业务失败。

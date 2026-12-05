@@ -60,27 +60,58 @@ String result = playwrightService.execute(page -> page
 
 `execute()` / `run()` 用 try-with-resources 自动关闭页面与 Context，异常时同样释放。
 
-### 任务异常通知
+### 任务级选项：异常通知 + 等待重试
 
-通知器按任务传入，只对那一次调用生效；不传就不通知。示例中的 `notifier/DemoTaskNotifier.java` 只把异常打印到日志并保存在内存，真实项目替换为自己的渠道即可：
+「失败怎么办」收在一个 `PlaywrightTaskOptions` 里，只对那一次调用生效；不传就按默认（中断、不通知）。示例中的 `notifier/DemoTaskNotifier.java` 只把异常打印到日志并保存在内存，真实项目替换为自己的渠道即可：
 
 ```java
 public class WecomTaskNotifier implements TaskNotifier {
     @Override
     public void notify(TaskNotification notification) {
+        // notification.getAttempt() / getMaxAttempts() / isWillRetry()
         // 推送企业微信 / 钉钉 / 邮件
     }
 }
 ```
 
 ```java
-service.execute(wecomNotifier, page -> page.open(url).text()); // 本次任务失败时通知
-service.run(wecomNotifier, page -> page.click("#next"));
-PlaywrightPage page = service.open(url, wecomNotifier);        // 打开失败也通知
-service.execute(page -> page.open(url).text());                // 不传，不通知
+PlaywrightTaskOptions options = PlaywrightTaskOptions.builder()
+        .notifier(wecomNotifier)                      // 失败回调，可为空
+        .failureStrategy(FailureStrategy.RETRY_WAIT)  // ABORT（默认）/ RETRY_WAIT
+        .maxRetries(3)                                // 重试次数，不含首次
+        .retryInterval(60_000)                        // 每次重试前等待 60 秒
+        .build();
+
+service.execute(options, page -> page.open(url).assertNoCaptcha(detector).text());
+service.run(options, page -> page.click("#next"));
+PlaywrightPage page = service.open(url, options);
 ```
 
-通知是 best-effort：推送失败只记日志，不会覆盖原始任务异常。通知内容中的页面 URL 已去掉 query/fragment，不会把 token 带出去。
+等价简写：`PlaywrightTaskOptions.retryWait(3, Duration.ofMinutes(1), wecomNotifier)`。
+
+执行顺序是：**失败 → 通知 → 等待 → 重试整个任务**。重试会新建 Context、重新读取运行时配置，所以人工更新 `storageState` 后下一次尝试就能带上新登录态；重试预算耗尽则抛出最后一次的原始异常。
+
+三点必须注意：
+
+- 重试是**从头再跑**，不是断点续跑；有副作用的流程（下单、提交）要么幂等，要么用 `ABORT`。
+- 等待是**阻塞**的，`RETRY_WAIT` 会占住线程，请放到专用任务线程池，别挂在 Web 请求线程上。
+- 通知是 best-effort：推送失败只记日志，不会覆盖原始任务异常；URL 已去掉 query/fragment，不会把 token 带出去。
+
+### 人机校验：只检测，不绕过
+
+`CaptchaDetector` 按 URL 特征 → 选择器 → 可见文案三路识别验证码 / 滑块页：
+
+```java
+CaptchaDetector detector = CaptchaDetector.builder()
+        .keywords(List.of("请完成安全验证", "滑动验证"))      // 留空用内置保守关键词
+        .selectors(List.of("#nc_1_wrapper"))
+        .urlPatterns(List.of("/verify"))
+        .build();
+
+page.assertNoCaptcha(detector);   // 命中抛 HumanChallengeException，交给任务选项去通知 + 重试
+```
+
+只识别、不破解：滑块和点选必须真人在真实浏览器里完成。示例工程里 `/demo/captcha-check` 用本地 `fixtures/challenge.html` 演示命中，`/demo/retry-task` 用抛 `HumanChallengeException` 的方式模拟「人工在重试预算内解决了验证码」。
 
 ### 层次三：站点业务层（SiteAdapter）——针对某个网站的专门适配
 
@@ -124,6 +155,8 @@ playwright:
 | `GET /demo/text?url=...` | 一行式采集标题与正文 |
 | `GET /demo/safe-mode?enabled=true` | 运行时刷新安全模式配置 |
 | `GET /demo/notify-fail` | 传入示例通知器并主动抛错，验证任务级异常通知 |
+| `GET /demo/retry-task?failTimes=2&retries=3&intervalMs=300` | 任务选项：失败通知 + 等待重试，人工"解决"后继续 |
+| `GET /demo/captcha-check?url=...` | 人机校验检测，默认用本地 challenge.html |
 | `GET /demo/notifications` | 查看示例通知器收到的通知摘要 |
 
 实测结果：
