@@ -1,0 +1,55 @@
+package com.hzj.playwright.core.entity;
+
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+/**
+ * 任务异常通知消息。
+ *
+ * <p>只携带定位问题所需的最小信息：任务 ID、失败阶段、脱敏后的页面 URL、
+ * 异常类型与消息。原始异常对象一并给出，由通知器实现方决定是否记录堆栈。
+ * 页面 URL 已去掉 query 与 fragment，避免 token 等敏感参数进入通知渠道。</p>
+ */
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class TaskNotification {
+
+    /**
+     * 本次任务的唯一 ID，用于把多条通知关联到同一次任务。
+     */
+    private String taskId;
+
+    /**
+     * 失败阶段，例如 newPage / execute / run / open。
+     */
+    private String stage;
+
+    /**
+     * 脱敏后的页面地址，可能为空。
+     */
+    private String pageUrl;
+
+    /**
+     * 异常完整类名。
+     */
+    private String errorType;
+
+    /**
+     * 异常消息，可能为空。
+     */
+    private String message;
+
+    /**
+     * 原始异常，便于实现方记录堆栈；不会自动序列化发送。
+     */
+    private Throwable error;
+
+    /**
+     * 通知产生时间（epoch 毫秒）。
+     */
+    private long timestamp;
+}

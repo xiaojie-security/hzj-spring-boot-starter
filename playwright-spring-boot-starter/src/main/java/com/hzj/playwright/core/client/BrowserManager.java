@@ -52,6 +52,19 @@ public interface BrowserManager extends AutoCloseable {
     void run(Consumer<PlaywrightPage> action);
 
     /**
+     * 手动上报一次任务异常通知。供 {@code service.open(url)} 这类持有页面的场景使用。
+     *
+     * <p>默认空实现，自定义 BrowserManager 可按需覆盖。
+     * 通知失败不会影响原任务。</p>
+     *
+     * @param stage   失败阶段
+     * @param error   原始异常
+     * @param pageUrl 页面地址，可为空
+     */
+    default void notifyFailure(String stage, Throwable error, String pageUrl) {
+    }
+
+    /**
      * 浏览器是否已启动。
      *
      * @return true 表示已启动且未关闭

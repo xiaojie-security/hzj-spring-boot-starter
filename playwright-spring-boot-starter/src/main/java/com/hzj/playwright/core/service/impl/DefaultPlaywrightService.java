@@ -41,7 +41,18 @@ public class DefaultPlaywrightService implements PlaywrightService {
         try {
             return page.open(url);
         } catch (RuntimeException e) {
-            page.close();
+            String pageUrl = null;
+            try {
+                pageUrl = page.url();
+            } catch (RuntimeException ignored) {
+                // 读取失败不影响原异常与通知
+            }
+            try {
+                page.close();
+            } catch (RuntimeException ignored) {
+                // 关闭失败不影响原异常与通知
+            }
+            browserManager.notifyFailure("open", e, pageUrl);
             throw e;
         }
     }

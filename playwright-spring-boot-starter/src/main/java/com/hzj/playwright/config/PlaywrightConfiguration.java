@@ -5,6 +5,8 @@ import com.hzj.playwright.core.client.BrowserManager;
 import com.hzj.playwright.core.client.impl.DefaultBrowserManager;
 import com.hzj.playwright.core.guard.ActionGuard;
 import com.hzj.playwright.core.guard.DefaultActionGuard;
+import com.hzj.playwright.core.notifier.TaskNotifier;
+import com.hzj.playwright.core.notifier.TaskNotifierRegistry;
 import com.hzj.playwright.core.service.PlaywrightService;
 import com.hzj.playwright.core.service.impl.DefaultPlaywrightService;
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
@@ -72,12 +74,25 @@ public class PlaywrightConfiguration {
     }
 
     /**
+     * 注册通知器注册表，收集使用方提供的所有 TaskNotifier Bean。
+     *
+     * @param notifierProvider 通知器提供者
+     * @return 注册表
+     */
+    @Bean
+    @ConditionalOnMissingBean(TaskNotifierRegistry.class)
+    public TaskNotifierRegistry playwrightTaskNotifierRegistry(ObjectProvider<TaskNotifier> notifierProvider) {
+        return new TaskNotifierRegistry(notifierProvider.orderedStream().toList());
+    }
+
+    /**
      * 注册浏览器管理器。
      *
      * @param playwright        底层驱动
      * @param staticConfig      启动期静态配置（与驱动共享，只读取一次）
      * @param runtimeProvider   运行时任务配置提供者
      * @param guardProvider     动作守卫
+     * @param notifierRegistry  任务异常通知器注册表
      * @return 浏览器管理器
      */
     @Bean(name = AbstractBrowserManager.BROWSER_MANAGER_BEAN_NAME, destroyMethod = "close")
@@ -86,9 +101,10 @@ public class PlaywrightConfiguration {
     public BrowserManager playwrightBrowserManager(Playwright playwright,
                                                    PlaywrightStaticConfig staticConfig,
                                                    PlaywrightRuntimeConfigProvider runtimeProvider,
-                                                   ObjectProvider<ActionGuard> guardProvider) {
+                                                   ObjectProvider<ActionGuard> guardProvider,
+                                                   TaskNotifierRegistry notifierRegistry) {
         ActionGuard guard = guardProvider.getIfAvailable(DefaultActionGuard::new);
-        return new DefaultBrowserManager(playwright, staticConfig, runtimeProvider, guard);
+        return new DefaultBrowserManager(playwright, staticConfig, runtimeProvider, guard, notifierRegistry);
     }
 
     /**

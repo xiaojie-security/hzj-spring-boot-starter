@@ -96,6 +96,14 @@ public class PlaywrightRuntimeConfig {
     private boolean safeMode;
 
     /**
+     * 任务异常通知器名称，对应 {@code TaskNotifier.name()} 返回的 Bean 名称。
+     *
+     * <p>为空表示不通知；{@code *} 表示广播给所有已注册通知器。
+     * 每次任务从 Provider 读取，因此可以按任务选择不同通知渠道。</p>
+     */
+    private String taskNotifier;
+
+    /**
      * 视口配置。
      */
     @Data
