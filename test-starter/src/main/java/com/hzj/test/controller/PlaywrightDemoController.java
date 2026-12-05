@@ -102,7 +102,7 @@ public class PlaywrightDemoController {
         providerConfig.refreshRuntimeConfig(current ->
                 com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig.builder()
                         .locale("zh-CN")
-                        .waitUntil("domcontentloaded")
+                        .waitUntil(com.hzj.playwright.provider.entity.WaitUntil.DOMCONTENTLOADED)
                         .safeMode(enabled)
                         .maxSnapshotElements(current.getMaxSnapshotElements())
                         .build());
