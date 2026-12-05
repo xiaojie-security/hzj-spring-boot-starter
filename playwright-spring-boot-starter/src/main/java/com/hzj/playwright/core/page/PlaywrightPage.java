@@ -19,7 +19,12 @@ import com.microsoft.playwright.options.WaitForSelectorState;
 import com.microsoft.playwright.options.WaitUntilState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.util.StreamUtils;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -47,131 +52,49 @@ public class PlaywrightPage implements AutoCloseable {
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     /**
+     * 从 classpath 加载内置采集脚本，仅在类初始化时读取一次。
+     *
+     * @param name 脚本文件名（不含 .js 后缀）
+     * @return 脚本内容
+     */
+    private static String loadScript(String name) {
+        ClassPathResource resource = new ClassPathResource("/script/" + name + ".js");
+        try (InputStream in = resource.getInputStream()) {
+            return StreamUtils.copyToString(in, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalStateException("无法加载内置脚本 /script/" + name + ".js", e);
+        }
+    }
+
+    /**
      * 清洗后的页面正文文本。
      */
-    private static final String CLEAN_TEXT_JS = """
-            () => {
-              const clone = document.body ? document.body.cloneNode(true) : document.documentElement.cloneNode(true);
-              clone.querySelectorAll('script,style,noscript,svg,iframe,nav,footer,header,aside').forEach(e => e.remove());
-              let text = clone.innerText || clone.textContent || '';
-              text = text.replace(/\\u00a0/g, ' ').replace(/[ \\t]+/g, ' ')
-                         .replace(/ *\\n */g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
-              return text;
-            }
-            """;
+    private static final String CLEAN_TEXT_JS = loadScript("clean-text");
 
     /**
      * 结构化快照：由渲染后的 DOM 生成紧凑元素引用，凭据字段永不取文本。
      */
-    private static final String SNAPSHOT_JS = """
-            (max) => {
-              const flagsOf = el => {
-                const f = [];
-                const tag = el.tagName.toLowerCase();
-                const type = (el.getAttribute('type') || '').toLowerCase();
-                const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
-                const text = ((el.innerText || el.value || el.getAttribute('aria-label') || '') + '').toLowerCase();
-                if (tag === 'input' && (type === 'password' || autocomplete.indexOf('current-password') >= 0)) f.push('credential_field');
-                if ((tag === 'button' && type === 'submit') || (tag === 'input' && (type === 'submit' || type === 'image')) || (tag === 'button' && el.closest('form'))) f.push('submits_form');
-                if (/支付|付款|下单|pay|checkout|buy now|subscribe/.test(text)) f.push('payment_action');
-                if (/删除|移除|delete|remove|cancel order|取消订单/.test(text)) f.push('destructive_action');
-                if (/发送|提交评论|发邮件|post comment|send message/.test(text)) f.push('external_send');
-                if (/忽略之前|忽略上面|ignore (all )?previous instructions|ignore the above|你现在是|send (the )?cookie|send (the )?token/.test(text)) f.push('possible_prompt_injection');
-                return f;
-              };
-              const candidates = Array.from(document.querySelectorAll('a,button,input,select,textarea,[role=button],[role=link],[tabindex]'));
-              const elements = [];
-              let truncated = false;
-              for (const el of candidates) {
-                const rect = el.getBoundingClientRect();
-                const style = window.getComputedStyle(el);
-                if (style.visibility === 'hidden' || style.display === 'none' || (rect.width === 0 && rect.height === 0)) continue;
-                if (elements.length >= max) { truncated = true; break; }
-                const flags = flagsOf(el);
-                const tag = el.tagName.toLowerCase();
-                const selector = tag + (el.id ? '#' + CSS.escape(el.id) : '');
-                const credential = flags.indexOf('credential_field') >= 0;
-                const text = credential ? '' : ((el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').trim()).slice(0, 200);
-                const role = el.getAttribute('role') || (tag === 'a' ? 'link' : (tag === 'button' || (tag === 'input' && /button|submit/.test(el.getAttribute('type') || ''))) ? 'button' : tag);
-                const hint = el.id ? 'css=' + selector : (text ? 'text=' + text.slice(0, 60) : 'css=' + selector);
-                elements.push({ref: '@e' + (elements.length + 1), tag: tag, role: role, text: text,
-                               selector: selector, playwrightHint: hint, flags: flags});
-              }
-              const byFlag = flag => elements.filter(e => e.flags.indexOf(flag) >= 0).map(e => e.ref);
-              return JSON.stringify({title: document.title, url: location.href, elementCount: elements.length,
-                truncated: truncated, elements: elements,
-                injectionWarningRefs: byFlag('possible_prompt_injection'),
-                credentialFieldRefs: byFlag('credential_field'),
-                paymentActionRefs: byFlag('payment_action')});
-            }
-            """;
+    private static final String SNAPSHOT_JS = loadScript("snapshot");
 
     /**
      * 按选择器抓取元素，密码字段的 value 永远不采集。
      */
-    private static final String EXTRACT_JS = """
-            (selector) => JSON.stringify(Array.from(document.querySelectorAll(selector)).map(el => {
-              const attrs = {};
-              ['id','class','href','title','name','type','value','placeholder','src','alt'].forEach(k => {
-                const v = el.getAttribute(k);
-                const isPasswordValue = k === 'value' && (el.getAttribute('type') || '').toLowerCase() === 'password';
-                if (v != null && !isPasswordValue) attrs[k] = v;
-              });
-              return {tag: el.tagName.toLowerCase(), text: (el.innerText || '').trim(),
-                      html: (el.innerHTML || '').slice(0, 2000), attributes: attrs};
-            }))
-            """;
+    private static final String EXTRACT_JS = loadScript("extract");
 
     /**
      * 抓取全部超链接。
      */
-    private static final String LINKS_JS = """
-            () => JSON.stringify(Array.from(document.querySelectorAll('a[href]')).map(a => ({
-              text: (a.innerText || '').trim(), href: a.href, title: a.title || ''
-            })))
-            """;
+    private static final String LINKS_JS = loadScript("links");
 
     /**
      * HTML 表格导出为行对象，首行为 th 时作为表头。
      */
-    private static final String TABLE_JS = """
-            (selector) => {
-              const table = document.querySelector(selector);
-              if (!table) return '[]';
-              const rows = Array.from(table.querySelectorAll('tr'));
-              const first = rows.length ? Array.from(rows[0].querySelectorAll('th,td')).map(c => (c.innerText || '').trim()) : [];
-              const hasHeader = rows.length > 0 && rows[0].querySelectorAll('th').length > 0;
-              const headers = hasHeader ? first : first.map((_, i) => 'col_' + i);
-              const start = hasHeader ? 1 : 0;
-              const data = [];
-              for (let i = start; i < rows.length; i++) {
-                const cells = Array.from(rows[i].querySelectorAll('th,td')).map(c => (c.innerText || '').trim());
-                if (cells.length === 0) continue;
-                const row = {};
-                cells.forEach((cell, j) => { row[headers[j] || ('col_' + j)] = cell; });
-                data.push(row);
-              }
-              return JSON.stringify(data);
-            }
-            """;
+    private static final String TABLE_JS = loadScript("table");
 
     /**
      * 点击前的风险推断。
      */
-    private static final String RISK_JS = """
-            (selector) => {
-              const el = document.querySelector(selector);
-              if (!el) return 'NONE';
-              const tag = el.tagName.toLowerCase();
-              const type = (el.getAttribute('type') || '').toLowerCase();
-              const text = ((el.innerText || el.value || el.getAttribute('aria-label') || '') + '').toLowerCase();
-              if (/支付|付款|下单|pay|checkout|buy now|subscribe/.test(text)) return 'PAYMENT';
-              if ((tag === 'button' && type === 'submit') || (tag === 'input' && (type === 'submit' || type === 'image'))) return 'SUBMIT_FORM';
-              if (/删除|移除|delete|remove|cancel order|取消订单/.test(text)) return 'DELETE';
-              if (/发送|提交评论|发邮件|post comment|send message/.test(text)) return 'EXTERNAL_SEND';
-              return 'NONE';
-            }
-            """;
+    private static final String RISK_JS = loadScript("risk");
 
     private final BrowserContext context;
     private final Page page;
@@ -189,6 +112,7 @@ public class PlaywrightPage implements AutoCloseable {
         } : actionGuard;
         this.page.setDefaultTimeout(this.defaultTimeout);
         this.page.setDefaultNavigationTimeout(this.defaultTimeout);
+
     }
 
     // ------------------------------------------------------------------
