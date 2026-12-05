@@ -286,16 +286,18 @@ sequenceDiagram
 
 ## 8. 内置 JS 采集脚本
 
-`PlaywrightPage` 用 Java 17 文本块内嵌 6 段浏览器内 JS，均经 Node 语法校验：
+6 段浏览器内 JS 以独立文件放在 `src/main/resources/script/`，由 `PlaywrightPage` 通过 Spring `ClassPathResource` 在类初始化时加载一次（不再内嵌 Java 文本块），便于单独维护与语法校验。均经 Node 语法校验：
 
-| 脚本 | 用途 |
-| --- | --- |
-| `CLEAN_TEXT_JS` | 克隆 body，移除 script/style/nav/footer 等，归一化空白后取正文 |
-| `SNAPSHOT_JS` | 从渲染 DOM 生成 `@eN` 元素引用 + `playwrightHint` + 风险 flags + 截断与注入告警 |
-| `EXTRACT_JS` | 按选择器抓取文本/HTML/常用属性，剔除密码 value |
-| `LINKS_JS` | 抓取全部绝对地址链接 |
-| `TABLE_JS` | 表格导出为行对象，首行 `th` 作为表头 |
-| `RISK_JS` | 点击前推断风险等级 |
+| 常量 | 脚本文件 | 用途 |
+| --- | --- | --- |
+| `CLEAN_TEXT_JS` | `script/clean-text.js` | 克隆 body，移除 script/style/nav/footer 等，归一化空白后取正文 |
+| `SNAPSHOT_JS` | `script/snapshot.js` | 从渲染 DOM 生成 `@eN` 元素引用 + `playwrightHint` + 风险 flags + 截断与注入告警 |
+| `EXTRACT_JS` | `script/extract.js` | 按选择器抓取文本/HTML/常用属性，剔除密码 value |
+| `LINKS_JS` | `script/links.js` | 抓取全部绝对地址链接 |
+| `TABLE_JS` | `script/table.js` | 表格导出为行对象，首行 `th` 作为表头 |
+| `RISK_JS` | `script/risk.js` | 点击前推断风险等级 |
+
+脚本缺失或读取失败会在类初始化时抛出 `IllegalStateException`，避免静默使用错误逻辑。
 
 配合 Jackson `ObjectMapper`（忽略未知字段）把 JSON 解析为 `PageSnapshot` / `ElementRef` / `ExtractedElement` / `LinkInfo` 等实体。
 
@@ -369,13 +371,20 @@ playwright-spring-boot-starter/
 │   ├── core/
 │   │   ├── client/                                  # BrowserManager + 抽象基类
 │   │   │   └── impl/DefaultBrowserManager.java
-│   │   ├── page/PlaywrightPage.java                 # 链式页面封装 + 6 段 JS
+│   │   ├── page/PlaywrightPage.java                 # 链式页面封装（脚本由 ClassPathResource 加载）
 │   │   ├── service/                                 # 一行式采集门面
 │   │   │   └── impl/DefaultPlaywrightService.java
 │   │   ├── guard/                                   # 动作安全守卫
 │   │   ├── entity/                                  # 快照与采集结果实体
 │   │   └── enums/ActionRisk.java
 │   └── exception/PlaywrightStarterException.java
+├── src/main/resources/script/                       # 6 段内置采集 JS（独立文件）
+│   ├── clean-text.js
+│   ├── snapshot.js
+│   ├── extract.js
+│   ├── links.js
+│   ├── table.js
+│   └── risk.js
 └── src/main/resources/META-INF/spring/
     └── org.springframework.boot.autoconfigure.AutoConfiguration.imports
 ```
