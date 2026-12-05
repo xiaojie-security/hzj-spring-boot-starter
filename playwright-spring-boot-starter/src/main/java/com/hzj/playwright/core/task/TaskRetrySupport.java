@@ -6,6 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
+import java.util.UUID;
 
 /**
  * 带「通知 + 等待 + 重试」的任务执行骨架。
@@ -57,6 +58,7 @@ public final class TaskRetrySupport {
     public static <T> T run(String stage, PlaywrightTaskOptions options, Attempt<T> attempt) {
         Objects.requireNonNull(attempt, "任务不能为空");
         PlaywrightTaskOptions effective = options == null ? PlaywrightTaskOptions.defaults() : options;
+        String taskId = UUID.randomUUID().toString();
         int attemptNo = 1;
         while (true) {
             TaskAttemptContext context = new TaskAttemptContext();
@@ -65,7 +67,7 @@ public final class TaskRetrySupport {
             } catch (RuntimeException e) {
                 long interval = effective.getRetryInterval();
                 boolean retry = effective.canRetry(attemptNo);
-                TaskNotifierSupport.notifyQuietly(effective.getNotifier(), stage, e, context.pageUrl(),
+                TaskNotifierSupport.notifyQuietly(effective.getNotifier(), taskId, stage, e, context.pageUrl(),
                         attemptNo, effective.getMaxAttempts(), retry, interval);
                 if (!retry) {
                     throw e;

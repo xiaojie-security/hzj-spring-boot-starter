@@ -79,6 +79,8 @@ class TaskRetrySupportTest {
         assertThat(notifier.received).hasSize(3);
         assertThat(notifier.received.get(2).isWillRetry()).isFalse();
         assertThat(notifier.received.get(0).isWillRetry()).isTrue();
+        assertThat(notifier.received).extracting(TaskNotification::getTaskId)
+                .containsOnly(notifier.received.get(0).getTaskId());
     }
 
     @Test

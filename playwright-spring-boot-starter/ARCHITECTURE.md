@@ -304,7 +304,7 @@ service.execute(PlaywrightTaskOptions.retryWait(3, Duration.ofMinutes(1), wecomN
 - **等待是阻塞的**：`RETRY_WAIT` 会占住当前线程，必须放到专用任务线程池，不要挂在 Web 请求线程上；HTTP 接口只负责投递任务和查询状态。
 - **人工更新要能被下一次读到**：登录态走 `storageStatePath`，每次重试重新读取运行时配置，所以人工更新文件后下一次尝试立即生效。
 
-`TaskNotification` 携带任务 ID、失败阶段、脱敏 URL（去掉 query/fragment）、异常类型与消息、尝试序号与重试预算、时间戳。通知是 **best-effort**：实现抛异常会被捕获并记录日志，绝不覆盖原任务异常，也不会把通知失败变成新的业务失败。耗时推送（HTTP、邮件）应由实现方自行异步化。
+`TaskNotification` 携带任务 ID、失败阶段、脱敏 URL（去掉 query/fragment）、异常类型与消息、尝试序号与重试预算、时间戳。**同一次任务的所有重试共享同一个 `taskId`**，通知渠道可以把「第 1 次失败 → 第 2 次失败 → 最终失败」串成一条轨迹。通知是 **best-effort**：实现抛异常会被捕获并记录日志，绝不覆盖原任务异常，也不会把通知失败变成新的业务失败。耗时推送（HTTP、邮件）应由实现方自行异步化。
 
 接入示例：
 

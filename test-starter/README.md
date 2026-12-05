@@ -89,7 +89,7 @@ PlaywrightPage page = service.open(url, options);
 
 等价简写：`PlaywrightTaskOptions.retryWait(3, Duration.ofMinutes(1), wecomNotifier)`。
 
-执行顺序是：**失败 → 通知 → 等待 → 重试整个任务**。重试会新建 Context、重新读取运行时配置，所以人工更新 `storageState` 后下一次尝试就能带上新登录态；重试预算耗尽则抛出最后一次的原始异常。
+执行顺序是：**失败 → 通知 → 等待 → 重试整个任务**。重试会新建 Context、重新读取运行时配置，所以人工更新 `storageState` 后下一次尝试就能带上新登录态；重试预算耗尽则抛出最后一次的原始异常。同一次任务的多次通知共享一个 `taskId`，通知里带 `attempt` / `maxAttempts`，人工据此判断还剩几次机会。
 
 三点必须注意：
 

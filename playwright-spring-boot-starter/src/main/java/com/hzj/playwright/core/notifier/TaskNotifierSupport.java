@@ -25,13 +25,17 @@ public final class TaskNotifierSupport {
      * @param rawUrl   页面地址，可为空
      */
     public static void notifyQuietly(TaskNotifier notifier, String stage, Throwable error, String rawUrl) {
-        notifyQuietly(notifier, stage, error, rawUrl, 1, 1, false, 0);
+        notifyQuietly(notifier, null, stage, error, rawUrl, 1, 1, false, 0);
     }
 
     /**
-     * best-effort 通知，携带本次尝试与重试预算信息。
+     * best-effort 通知，携带任务 ID、本次尝试与重试预算信息。
+     *
+     * <p>同一次任务的所有重试尝试共用同一个 {@code taskId}，便于通知渠道把
+     * 「第 1 次失败 → 第 2 次失败 → 最终失败」串成一条轨迹。</p>
      *
      * @param notifier         任务级通知器，可为空
+     * @param taskId           任务 ID，为空时临时生成
      * @param stage            失败阶段
      * @param error            原始异常
      * @param rawUrl           页面地址，可为空
@@ -40,13 +44,13 @@ public final class TaskNotifierSupport {
      * @param willRetry        是否还会继续重试
      * @param retryDelayMillis 下次重试前的等待时长
      */
-    public static void notifyQuietly(TaskNotifier notifier, String stage, Throwable error, String rawUrl,
+    public static void notifyQuietly(TaskNotifier notifier, String taskId, String stage, Throwable error, String rawUrl,
                                      int attempt, int maxAttempts, boolean willRetry, long retryDelayMillis) {
         if (notifier == null || error == null) {
             return;
         }
         TaskNotification notification = TaskNotification.builder()
-                .taskId(UUID.randomUUID().toString())
+                .taskId(taskId == null || taskId.isBlank() ? UUID.randomUUID().toString() : taskId)
                 .stage(stage)
                 .pageUrl(safeUrl(rawUrl))
                 .errorType(error.getClass().getName())
