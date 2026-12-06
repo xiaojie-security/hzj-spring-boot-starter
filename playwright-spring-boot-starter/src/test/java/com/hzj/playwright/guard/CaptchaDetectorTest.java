@@ -1,6 +1,7 @@
 package com.hzj.playwright.guard;
 
 import com.hzj.playwright.core.guard.CaptchaDetector;
+import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
@@ -100,5 +101,78 @@ class CaptchaDetectorTest {
     @Test
     void shouldReturnNullForNullPage() {
         assertThat(CaptchaDetector.defaults().detect(null)).isNull();
+    }
+
+    @Test
+    void shouldMatchVisibleChallengeIframeSource() {
+        Page page = mock(Page.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        when(page.frames()).thenReturn(List.of());
+        when(page.evaluate(anyString()))
+                .thenReturn(List.of("https://s.taobao.com/_____tmd_____/punish?x5secdata=1"));
+        CaptchaDetector detector = CaptchaDetector.builder()
+                .keywords(List.of())
+                .urlPatterns(List.of("_____tmd_____"))
+                .build();
+
+        assertThat(detector.detect(page)).isEqualTo("iframe-src:_____tmd_____");
+    }
+
+    @Test
+    void shouldMatchChallengeInSubFrameUrl() {
+        Page page = mock(Page.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Frame main = mock(Frame.class);
+        when(main.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Frame punish = mock(Frame.class);
+        when(punish.url()).thenReturn("https://s.taobao.com/_____tmd_____/punish?x5secdata=1");
+        when(page.frames()).thenReturn(List.of(main, punish));
+        CaptchaDetector detector = CaptchaDetector.builder()
+                .keywords(List.of())
+                .urlPatterns(List.of("punish"))
+                .build();
+
+        assertThat(detector.detect(page)).isEqualTo("frame-url:punish");
+    }
+
+    @Test
+    void shouldMatchSelectorInsideSubFrame() {
+        Page page = mock(Page.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Frame main = mock(Frame.class);
+        when(main.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Frame punish = mock(Frame.class);
+        when(punish.url()).thenReturn("https://s.taobao.com/verify");
+        Locator slide = mock(Locator.class);
+        when(slide.first()).thenReturn(slide);
+        when(slide.isVisible()).thenReturn(true);
+        when(punish.locator("#nc_1_wrapper")).thenReturn(slide);
+        when(page.frames()).thenReturn(List.of(main, punish));
+        CaptchaDetector detector = CaptchaDetector.builder()
+                .keywords(List.of())
+                .selectors(List.of("#nc_1_wrapper"))
+                .build();
+
+        assertThat(detector.detect(page)).isEqualTo("selector:#nc_1_wrapper");
+    }
+
+    @Test
+    void shouldMatchKeywordInsideSubFrame() {
+        Page page = mock(Page.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Frame main = mock(Frame.class);
+        when(main.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Locator mainBody = mock(Locator.class);
+        when(main.locator("body")).thenReturn(mainBody);
+        when(mainBody.innerText(any(Locator.InnerTextOptions.class))).thenReturn("骨架屏加载中");
+        Frame punish = mock(Frame.class);
+        when(punish.url()).thenReturn("https://s.taobao.com/verify");
+        Locator punishBody = mock(Locator.class);
+        when(punish.locator("body")).thenReturn(punishBody);
+        when(punishBody.innerText(any(Locator.InnerTextOptions.class)))
+                .thenReturn("亲，请拖动下方滑块完成验证");
+        when(page.frames()).thenReturn(List.of(main, punish));
+
+        assertThat(CaptchaDetector.defaults().detect(page)).isEqualTo("keyword:拖动下方滑块");
     }
 }

@@ -298,6 +298,7 @@ service.execute(PlaywrightTaskOptions.retryWait(3, Duration.ofMinutes(1), wecomN
 | `failureStrategy` | `ABORT` 中断 / `RETRY_WAIT` 等待重试 | `ABORT` |
 | `maxRetries` | 重试次数（不含首次），负数归一为 0 | 0 |
 | `retryInterval` | 两次尝试之间的等待毫秒数，负数归一为 0 | 5000 |
+| `humanWaitMillis` | 出现人机校验时原地等待人工处理的毫秒数，0 表示直接抛异常 | 0 |
 
 重试的三个前提：
 
@@ -323,32 +324,45 @@ public class WecomTaskNotifier implements TaskNotifier {
 
 ### 6.5 人机校验：只检测，不绕过
 
-`CaptchaDetector` 按三路判定：URL 特征 → 选择器 → 可见文案（取 `body` 的 `innerText`，2 秒超时）。
+`CaptchaDetector` 按四路判定：URL 特征 → 校验 iframe 地址 → 选择器 → 可见文案（`body` 的 `innerText`，2 秒超时）。
 
 ```java
 CaptchaDetector detector = CaptchaDetector.builder()
         .keywords(List.of("请完成安全验证", "滑动验证"))      // 默认内置一组保守关键词
         .selectors(List.of("#nc_1_wrapper", "iframe[src*=captcha]"))
-        .urlPatterns(List.of("/verify", "/punish"))
+        .urlPatterns(List.of("_____tmd_____", "punish", "/verify"))   // 同时匹配子 frame 地址与 iframe src
         .build();
 
 page.assertNoCaptcha(detector);                 // 命中抛 HumanChallengeException
 String reason = page.detectCaptcha(detector);   // 只要结果，不抛
+page.waitForHuman(detector, 120_000, 2_000);    // 原地等人工解开验证，超时抛异常
 ```
 
-**边界**：只识别、只中断，不做图形识别、不模拟滑块、不绕过风控。滑块与点选类验证必须由真人在真实浏览器里完成，无头模式下遇到这类校验只能停下来等人。检测本身容错：选择器非法、页面已关闭、读取文案超时都按「未命中」处理，不会因为检测把任务搞挂。
+**为什么要跨 frame 判定**：淘宝 / 天猫 / 阿里系的风控弹层不是渲染在主文档里，而是把一个 `punish` 页面整体装进 `iframe`。此时主文档 `body.innerText` 读不到「请拖动下方滑块」，`page.locator("#nc_1_wrapper")` 也匹配不到元素，两路全部漏判，最后表现成「商品元素没匹配到」这种完全误导的报错。因此检测器会遍历 `page.frames()`（含跨域 iframe）逐帧判定，并额外扫描主文档中可见 iframe 的 `src` 是否指向校验域（`punish` / `_____tmd_____`）。
 
-完整链路：
+**人工接管 vs 重试**：这两件事不能混。`RETRY_WAIT` 重试会**新建上下文**，人工刚解开的验证票据（cookie / 验证凭证）随之上丢，等于白解。真正的「暂停 → 通知 → 人工处理 → 继续」要用 `humanWaitMillis`：
 
-```
-业务打开页面 → assertNoCaptcha 命中 → HumanChallengeException
-→ 任务选项回调通知器（带 attempt / maxAttempts）
-→ 运营在别处完成验证并更新 storageState
-→ 等待结束，重试新建上下文、读取新登录态 → 任务继续
-→ 预算耗尽 → 抛原异常，任务失败
+```java
+PlaywrightTaskOptions options = PlaywrightTaskOptions.humanWait(Duration.ofSeconds(90), notifier);
 ```
 
-注意：验证码频繁出现通常说明账号或访问模式已被风控标记，正确做法是降频、复用登录态、必要时人工处理，而不是提高重试次数硬闯。
+链路：
+
+```
+打开页面 → 检测到校验（可选跨 frame）→ 通知运营「请在浏览器里拖动滑块」
+→ page.waitForHuman 每 2 秒轮询一次，页面与上下文保持不动
+→ 人工解开 → 校验消失 → 继续等待列表元素 → 正常采集
+→ 等待超时 → 抛 HumanChallengeException（附最后命中的原因），任务失败
+```
+
+| 选项 | 语义 | 上下文 |
+| --- | --- | --- |
+| `retryWait(n, interval, notifier)` | 失败后关闭页面、等待、重跑整个任务 | 每次新建 |
+| `humanWait(waitMillis, notifier)` | 出现校验时原地等待人工，不重跑 | 同一个页面 |
+
+**边界**：只识别、只中断，不做图形识别、不模拟滑块、不绕过风控。滑块与点选类验证必须由真人在真实浏览器里完成，无头模式下遇到这类校验只能停下来等人（无头模式请改用 headful，或直接 `ABORT` + 通知）。检测本身容错：选择器非法、页面已关闭、读取文案超时都按「未命中」处理，不会因为检测把任务搞挂。
+
+注意：验证码频繁出现通常说明账号或访问模式已被风控标记，正确做法是降频、复用登录态（`storageStatePath`）、必要时人工处理，而不是提高重试次数硬闯。
 
 ### 6.6 分页采集：起止页码 + 断点续采
 

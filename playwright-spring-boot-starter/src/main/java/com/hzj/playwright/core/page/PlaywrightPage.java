@@ -327,6 +327,51 @@ public class PlaywrightPage implements AutoCloseable {
         return this;
     }
 
+    /**
+     * 在当前页面上等待人工完成人机校验（人工拖滑块 / 点选），检测到解除后继续。
+     *
+     * <p>这是「暂停 → 通知 → 人工处理 → 继续」链路里最关键的一步：<b>不关闭页面、不换上下文</b>，
+     * 因此人工在窗口里解开的验证结果（cookie、验证票据）会留在同一个上下文里，
+     * 后续采集可以直接复用。若走「关闭页面再重试」的路径，新上下文拿不到这些票据，
+     * 人工刚解开的滑块就白解了。</p>
+     *
+     * <p>典型用法：</p>
+     * <pre>{@code
+     * String reason = page.detectCaptcha(detector);
+     * if (reason != null) {
+     *     notifier.notify(...);                  // 通知运营：请到浏览器里拖动滑块
+     *     page.waitForHuman(detector, 120_000, 2_000);
+     * }
+     * page.waitForSelector(itemSelector);        // 验证通过后页面通常已跳到目标页
+     * }</pre>
+     *
+     * @param detector      检测器，为空时用 {@link CaptchaDetector#defaults()}
+     * @param timeoutMillis 最长等待时间（毫秒），小于等于 0 时用 120 秒
+     * @param pollMillis    轮询间隔（毫秒），小于等于 0 时用 2 秒
+     * @return 当前页面，支持链式调用
+     * @throws HumanChallengeException 等待超时仍未解除时抛出，携带最后一次命中的原因
+     */
+    public PlaywrightPage waitForHuman(CaptchaDetector detector, double timeoutMillis, double pollMillis) {
+        CaptchaDetector effective = detector == null ? CaptchaDetector.defaults() : detector;
+        long timeout = timeoutMillis > 0 ? (long) timeoutMillis : 120_000L;
+        long poll = pollMillis > 0 ? (long) pollMillis : 2_000L;
+        long deadline = System.currentTimeMillis() + timeout;
+
+        String reason = effective.detect(page);
+        while (reason != null) {
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                throw new HumanChallengeException("等待人工处理超时（" + timeout + " ms），仍未解除: " + reason);
+            }
+            log.warn("检测到人机校验（{}），已暂停并等待人工处理，剩余 {} 秒，请在浏览器窗口中完成验证",
+                    reason, remaining / 1000);
+            page.waitForTimeout(Math.min(poll, remaining));
+            reason = effective.detect(page);
+        }
+        log.info("人机校验已解除，继续执行后续步骤");
+        return this;
+    }
+
     // ------------------------------------------------------------------
     // 采集 API
     // ------------------------------------------------------------------
