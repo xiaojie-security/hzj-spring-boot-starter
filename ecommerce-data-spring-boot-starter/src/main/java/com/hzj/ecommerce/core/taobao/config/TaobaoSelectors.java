@@ -75,19 +75,36 @@ public class TaobaoSelectors {
 
     /**
      * 验证码 / 滑块容器选择器，命中任意一个即判定为人机校验。
+     *
+     * <p>淘宝有两代风控弹层：老的 nc 滑块（{@code #nc_1_wrapper} / {@code .nc-container}）与
+     * 新的 baxia 弹窗（{@code #baxia-dialog}）。两者都可能以 iframe 形式出现，
+     * 因此这里同时保留 iframe 选择器；跨 frame 的文案判定由
+     * {@code CaptchaDetector} 负责。</p>
      */
     private List<String> captchaSelectors = new ArrayList<>(List.of(
+            "#baxia-dialog",
+            ".baxia-dialog",
+            "#baxia-dialog-content",
+            "iframe[src*=\"punish\"]",
+            "iframe[src*=\"_____tmd_____\"]",
             "#nc_1_wrapper",
             ".nc-container",
-            "#baxia-dialog-content",
+            ".nc_scale",
+            "#nocaptcha",
             "#J_CheckCode"));
 
     /**
      * 验证码 URL 特征（大小写不敏感的包含匹配）。
+     *
+     * <p>{@code _____tmd_____} 是阿里风控 punish 页的固定路径片段，
+     * 出现它基本可以断定被拦到二次验证；同时用于匹配子 frame 地址与 iframe src。</p>
      */
     private List<String> captchaUrlPatterns = new ArrayList<>(List.of(
+            "_____tmd_____",
             "punish",
-            "sec.taobao.com"));
+            "x5sec",
+            "sec.taobao.com",
+            "captcha"));
 
     /**
      * 默认配置。

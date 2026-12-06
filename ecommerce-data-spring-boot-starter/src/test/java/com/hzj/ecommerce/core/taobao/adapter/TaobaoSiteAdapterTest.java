@@ -3,20 +3,25 @@ package com.hzj.ecommerce.core.taobao.adapter;
 import com.hzj.ecommerce.core.taobao.config.TaobaoSelectors;
 import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.playwright.core.entity.ExtractedElement;
+import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
+import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.exception.PlaywrightStarterException;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -172,6 +177,47 @@ class TaobaoSiteAdapterTest {
 
         assertThatThrownBy(() -> adapter().parseCurrentPage(page, 1))
                 .isInstanceOf(PlaywrightStarterException.class)
-                .hasMessageContaining("选择器可能已失效");
+                .hasMessageContaining("选择器可能已失效")
+                .hasMessageContaining("页面诊断");
+    }
+
+    @Test
+    void shouldRaiseHumanChallengeWhenCaptchaDetected() {
+        PlaywrightPage page = mock(PlaywrightPage.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        when(page.detectCaptcha(any())).thenReturn("iframe-src:_____tmd_____");
+
+        assertThatThrownBy(() -> adapter().parseCurrentPage(page, 1))
+                .isInstanceOf(HumanChallengeException.class)
+                .hasMessageContaining("iframe-src:_____tmd_____");
+    }
+
+    @Test
+    void shouldWaitForHumanThenCollect() {
+        PlaywrightPage page = mock(PlaywrightPage.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        when(page.detectCaptcha(any())).thenReturn("iframe-src:_____tmd_____");
+        when(page.waitForHuman(any(), anyDouble(), anyDouble())).thenReturn(page);
+        when(page.waitForSelector(anyString(), anyDouble())).thenReturn(page);
+        when(page.extract(selectors.getItemSelector())).thenReturn(List.of(
+                ExtractedElement.builder()
+                        .tag("div")
+                        .attributes(Map.of("data-nid", "9", "data-title", "华为手机"))
+                        .build()));
+        List<Map<String, Object>> notifications = new ArrayList<>();
+        PlaywrightTaskOptions options = PlaywrightTaskOptions.humanWait(5000, n -> {
+            Map<String, Object> record = new LinkedHashMap<>();
+            record.put("stage", n.getStage());
+            record.put("message", n.getMessage());
+            notifications.add(record);
+        });
+
+        List<ProductItem> items = adapter().parseCurrentPage(page, 1, options);
+
+        assertThat(items).hasSize(1);
+        assertThat(items.get(0).getItemId()).isEqualTo("9");
+        verify(page).waitForHuman(any(), anyDouble(), anyDouble());
+        assertThat(notifications).isNotEmpty();
+        assertThat(notifications.get(0).get("stage")).isEqualTo("captcha");
     }
 }

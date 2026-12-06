@@ -9,9 +9,12 @@ import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.guard.CaptchaDetector;
+import com.hzj.playwright.core.notifier.TaskNotifierSupport;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
+import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.exception.PlaywrightStarterException;
+import com.microsoft.playwright.Frame;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,8 +34,9 @@ import java.util.regex.Pattern;
  *
  * <h2>只做适配，不做绕过</h2>
  * <ul>
- *     <li>验证码、滑块只识别不破解：命中后抛 {@code HumanChallengeException}，
- *         交给 {@code PlaywrightTaskOptions.RETRY_WAIT} 通知人工并阻塞等待；</li>
+ *     <li>验证码、滑块只识别不破解：命中后抛 {@code HumanChallengeException}；
+ *         传 {@code PlaywrightTaskOptions.humanWait(...)} 时改为「通知 → 原地等人工 → 继续」，
+ *         页面与上下文保持不变，人工解开的验证票据不会丢；</li>
  *     <li>登录态失效抛 {@link TaobaoLoginRequiredException}，提示人工登录并更新 storageState；</li>
  *     <li>翻页节奏由调用方控制，本类只按页码拼地址，不并发、不加速。</li>
  * </ul>
@@ -44,10 +48,16 @@ import java.util.regex.Pattern;
  * // 单页
  * List<ProductItem> page1 = taobao.search("耳机", 1);
  *
- * // 分页 + 单页重试 + 人工介入通知，失败时用结果里的断点续采
+ * // 单页 + 人工接管：弹滑块时通知并等 90 秒，人工拖完继续采集
+ * List<ProductItem> guarded = taobao.search("耳机", 1,
+ *         PlaywrightTaskOptions.humanWait(Duration.ofSeconds(90), wecomNotifier));
+ *
+ * // 分页 + 单页重试 + 人工接管，失败时用结果里的断点续采
  * PaginationResult<ProductItem> result = taobao.searchPages("耳机",
- *         PlaywrightPageTaskOptions.retryWait(1, 10, 2,
- *                 Duration.ofMinutes(2), wecomNotifier));
+ *         PlaywrightPageTaskOptions.builder()
+ *                 .startPage(1).endPage(10)
+ *                 .taskOptions(PlaywrightTaskOptions.humanWait(Duration.ofMinutes(2), wecomNotifier))
+ *                 .build());
  * if (result.isIncomplete()) {
  *     save(result.getItems());          // 已采到的照样落库
  *     resumeFrom(result.nextStartPage());
@@ -77,6 +87,16 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     public static final String SITE_NAME = "淘宝";
 
     private static final Logger log = LoggerFactory.getLogger(TaobaoSiteAdapter.class);
+
+    /**
+     * 人工处理验证码时的轮询间隔：2 秒看一眼弹层是否消失。
+     */
+    private static final double HUMAN_POLL_MILLIS = 2000;
+
+    /**
+     * 失败诊断里正文片段的最大长度，够定位问题又不刷屏。
+     */
+    private static final int DIAGNOSTIC_TEXT_LIMIT = 160;
 
     /**
      * 登录页域名特征，命中即认为登录态失效。
@@ -177,7 +197,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     public List<ProductItem> search(String keyword, int pageNo, PlaywrightTaskOptions taskOptions) {
         Function<PlaywrightPage, List<ProductItem>> action = page -> {
             page.open(searchUrl(keyword, pageNo));
-            return parseCurrentPage(page, pageNo);
+            return parseCurrentPage(page, pageNo, taskOptions);
         };
         return taskOptions == null
                 ? playwrightService.execute(action)
@@ -197,9 +217,10 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      */
     public PaginationResult<ProductItem> searchPages(String keyword, PlaywrightPageTaskOptions options) {
         Set<String> seen = new HashSet<>();
+        PlaywrightTaskOptions taskOptions = options == null ? null : options.getTaskOptions();
         PaginationResult<ProductItem> result = playwrightService.paginate(options,
                 pageNo -> searchUrl(keyword, pageNo),
-                (page, pageNo) -> retainNew(parseCurrentPage(page, pageNo), seen));
+                (page, pageNo) -> retainNew(parseCurrentPage(page, pageNo, taskOptions), seen));
         int rawTotal = result.getPages().stream()
                 .mapToInt(PaginationResult.PageStat::getItemCount)
                 .sum();
@@ -222,7 +243,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     }
 
     /**
-     * 解析当前已打开的列表页。
+     * 解析当前已打开的列表页（不在校验/登录拦截前等待人工）。
      *
      * <p>包内可见，便于用 Mock 页面验证映射与字段来源；子类也可复用。</p>
      *
@@ -231,8 +252,25 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * @return 本页商品；确实没有结果时返回空列表
      */
     protected List<ProductItem> parseCurrentPage(PlaywrightPage page, int pageNo) {
-        assertHumanGate(page);
-        List<ExtractedElement> elements = waitItems(page);
+        return parseCurrentPage(page, pageNo, null);
+    }
+
+    /**
+     * 解析当前已打开的列表页，出现人机校验时按任务选项决定「等待人工」还是「直接中断」。
+     *
+     * <p>判定顺序：登录态失效 → 人机校验（可等待人工）→ 等待列表元素 → 空页 / 选择器失效。
+     * 三步都命中不了才会报「选择器可能已失效」，并在异常信息里带上页面诊断，
+     * 避免把风控拦截误报成选择器问题。</p>
+     *
+     * @param page        已导航到列表页的页面
+     * @param pageNo      当前页码
+     * @param taskOptions 任务选项，可为空（为空时命中校验直接抛异常）
+     * @return 本页商品；确实没有结果时返回空列表
+     */
+    protected List<ProductItem> parseCurrentPage(PlaywrightPage page, int pageNo,
+                                                 PlaywrightTaskOptions taskOptions) {
+        assertHumanGate(page, taskOptions);
+        List<ExtractedElement> elements = waitItems(page, taskOptions);
         List<ProductItem> items = new ArrayList<>(elements.size());
         for (ExtractedElement element : elements) {
             ProductItem item = mapItem(element);
@@ -245,8 +283,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
             }
         }
         if (items.isEmpty() && !isEmptyResultPage(page)) {
-            throw new PlaywrightStarterException("淘宝列表页未匹配到商品元素，选择器可能已失效: "
-                    + selectors.getItemSelector());
+            throw selectorFailure(page);
         }
         return items;
     }
@@ -341,13 +378,76 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * @param page 页面
      */
     protected void assertHumanGate(PlaywrightPage page) {
+        assertHumanGate(page, null);
+    }
+
+    /**
+     * 人机校验前置断言，命中校验时按任务选项决定等待人工还是中断。
+     *
+     * @param page        页面
+     * @param taskOptions 任务选项，可为空
+     */
+    protected void assertHumanGate(PlaywrightPage page, PlaywrightTaskOptions taskOptions) {
         String url = page.url();
         if (isLoginUrl(url)) {
             throw new TaobaoLoginRequiredException(
                     "淘宝登录态失效或未登录，请人工完成登录并更新 storageState，当前地址: "
                             + safeUrl(url));
         }
-        page.assertNoCaptcha(captchaDetector);
+        String reason = page.detectCaptcha(captchaDetector);
+        if (reason != null) {
+            handleHumanChallenge(page, reason, taskOptions);
+        }
+    }
+
+    /**
+     * 处理人机校验：能等人工就原地等，不能等就抛异常。
+     *
+     * <p>关键点是<b>不关闭页面</b>：人工在同一个窗口里拖完滑块后，验证票据留在当前上下文，
+     * 紧接着的采集可以继续；若改成关闭再重试，新上下文会重新弹一次滑块。</p>
+     *
+     * @param page    页面
+     * @param reason  命中原因
+     * @param options 任务选项，可为空
+     */
+    protected void handleHumanChallenge(PlaywrightPage page, String reason,
+                                        PlaywrightTaskOptions options) {
+        if (options == null || !options.canWaitHuman()) {
+            throw new HumanChallengeException(reason);
+        }
+        long waitMillis = options.getHumanWaitMillis();
+        log.warn("淘宝命中人机校验（{}），已暂停，通知人工处理，最长等待 {} 秒: {}",
+                reason, waitMillis / 1000, safeUrl(page.url()));
+        notifyHumanNeeded(page, reason, waitMillis, options);
+        try {
+            page.waitForHuman(captchaDetector, waitMillis, HUMAN_POLL_MILLIS);
+        } catch (HumanChallengeException e) {
+            notifyHumanTimeout(page, e, waitMillis, options);
+            throw e;
+        }
+        log.info("淘宝人机校验已由人工解除，继续采集: {}", safeUrl(page.url()));
+    }
+
+    /**
+     * 通知「需要人工处理验证码」；通知失败不影响主流程。
+     */
+    private void notifyHumanNeeded(PlaywrightPage page, String reason, long waitMillis,
+                                   PlaywrightTaskOptions options) {
+        TaskNotifierSupport.notifyQuietly(options.getNotifier(), "captcha",
+                new HumanChallengeException("淘宝需要人工完成验证（" + reason + "），请在浏览器窗口中拖动滑块，"
+                        + "最长等待 " + (waitMillis / 1000) + " 秒"),
+                page.url());
+    }
+
+    /**
+     * 通知「人工等待已超时」。
+     */
+    private void notifyHumanTimeout(PlaywrightPage page, HumanChallengeException error, long waitMillis,
+                                    PlaywrightTaskOptions options) {
+        TaskNotifierSupport.notifyQuietly(options.getNotifier(), "captcha-timeout",
+                new HumanChallengeException("等待人工处理验证码超时（" + (waitMillis / 1000)
+                        + " 秒），本次采集中断: " + error.getReason()),
+                page.url());
     }
 
     /**
@@ -374,20 +474,181 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     // ------------------------------------------------------------------
 
     /**
-     * 等待列表项出现；等不到时先复查验证码，再按空页处理。
+     * 等待列表项出现；等不到时先复查人机校验，再按空页处理。
+     *
+     * <p>淘宝的风控弹层经常「先弹层后渲染列表」：列表元素始终不出现，
+     * 但页面里已有滑块 iframe。这里在等待超时后补一次校验判定，
+     * 命中且允许人工接管时暂停等待，人工解决后再等一次列表。</p>
+     *
+     * @param page    页面
+     * @param options 任务选项，可为空
+     * @return 列表元素；确实等不到时返回空列表
      */
-    private List<ExtractedElement> waitItems(PlaywrightPage page) {
-        if (selectors.isWaitForItems()) {
-            try {
-                page.waitForSelector(selectors.getItemSelector(), selectors.getItemWaitMillis());
-            } catch (RuntimeException e) {
-                // 列表没出现可能是验证码弹层挡住了，先确认一次
-                assertHumanGate(page);
-                log.debug("等待淘宝列表项超时，按空页处理: {}", selectors.getItemSelector());
+    private List<ExtractedElement> waitItems(PlaywrightPage page, PlaywrightTaskOptions options) {
+        if (!selectors.isWaitForItems()) {
+            return page.extract(selectors.getItemSelector());
+        }
+        if (waitItemsOnce(page)) {
+            return page.extract(selectors.getItemSelector());
+        }
+        String reason = page.detectCaptcha(captchaDetector);
+        if (reason != null) {
+            handleHumanChallenge(page, reason, options);
+            // 人工解决后淘宝会重定向到原本要打开的搜索页，重新等一次列表
+            waitItemsOnce(page);
+            return page.extract(selectors.getItemSelector());
+        }
+        log.debug("等待淘宝列表项超时且未命中人机校验，按空页处理: {}", selectors.getItemSelector());
+        return List.of();
+    }
+
+    /**
+     * 等待一次列表项可见，超时返回 false 而不是抛异常。
+     */
+    private boolean waitItemsOnce(PlaywrightPage page) {
+        try {
+            page.waitForSelector(selectors.getItemSelector(), selectors.getItemWaitMillis());
+            return true;
+        } catch (RuntimeException e) {
+            log.debug("等待淘宝列表项超时: {}", selectors.getItemSelector());
+            return false;
+        }
+    }
+
+    /**
+     * 构建「选择器失效」异常，并附上页面诊断信息。
+     *
+     * <p>淘宝拦到风控时既没有商品也没有空结果标记，为避免把拦截误报成选择器问题，
+     * 这里把标题、地址、frame 地址、iframe src、正文片段都带进异常信息，
+     * 一眼就能看出页面到底是什么。</p>
+     *
+     * @param page 页面
+     * @return 待抛出的异常
+     */
+    private PlaywrightStarterException selectorFailure(PlaywrightPage page) {
+        return new PlaywrightStarterException("淘宝列表页未匹配到商品元素，选择器可能已失效: "
+                + selectors.getItemSelector() + "；" + describePage(page));
+    }
+
+    /**
+     * 页面诊断：把定位问题所需的最小信息拼成一行。
+     *
+     * @param page 页面
+     * @return 诊断文本，永不为 null
+     */
+    protected String describePage(PlaywrightPage page) {
+        StringBuilder sb = new StringBuilder("页面诊断: url=");
+        sb.append(safeUrl(safeUrlOf(page)));
+        try {
+            sb.append(", title=").append(page.title());
+        } catch (RuntimeException e) {
+            sb.append(", title=<读取失败>");
+        }
+        List<String> frameUrls = frameUrls(page);
+        if (!frameUrls.isEmpty()) {
+            sb.append(", frames=").append(frameUrls);
+        }
+        List<String> iframeSources = visibleIframeSources(page);
+        if (!iframeSources.isEmpty()) {
+            sb.append(", iframe=").append(iframeSources);
+        }
+        if (frameUrls.stream().anyMatch(TaobaoSiteAdapter::looksLikeChallenge)
+                || iframeSources.stream().anyMatch(TaobaoSiteAdapter::looksLikeChallenge)) {
+            sb.append("（疑似风控校验弹层，请检查 captchaSelectors / captchaUrlPatterns）");
+        }
+        try {
+            String text = page.text();
+            if (text != null && !text.isBlank()) {
+                String compact = text.replaceAll("\\s+", " ").trim();
+                sb.append(", text=")
+                        .append(compact.length() > DIAGNOSTIC_TEXT_LIMIT
+                                ? compact.substring(0, DIAGNOSTIC_TEXT_LIMIT) + "…"
+                                : compact);
+            }
+        } catch (RuntimeException e) {
+            sb.append(", text=<读取失败>");
+        }
+        return sb.toString();
+    }
+
+    private static boolean looksLikeChallenge(String url) {
+        if (url == null) {
+            return false;
+        }
+        String lower = url.toLowerCase(Locale.ROOT);
+        return lower.contains("punish") || lower.contains("_____tmd_____") || lower.contains("captcha");
+    }
+
+    private String safeUrlOf(PlaywrightPage page) {
+        try {
+            return page.url();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 各 frame 的地址（含主 frame），取不到时返回空列表。
+     */
+    private List<String> frameUrls(PlaywrightPage page) {
+        try {
+            List<Frame> frames = framesOf(page);
+            List<String> urls = new ArrayList<>(frames.size());
+            for (Frame frame : frames) {
+                String url = frame == null ? null : safeFrameUrl(frame);
+                if (url != null && !url.isBlank()) {
+                    urls.add(safeUrl(url));
+                }
+            }
+            return urls;
+        } catch (RuntimeException e) {
+            log.debug("读取 frame 地址失败，诊断信息跳过该部分", e);
+            return List.of();
+        }
+    }
+
+    private List<Frame> framesOf(PlaywrightPage page) {
+        if (page.raw() == null) {
+            return List.of();
+        }
+        List<Frame> frames = page.raw().frames();
+        return frames == null ? List.of() : frames;
+    }
+
+    private String safeFrameUrl(Frame frame) {
+        try {
+            return frame.url();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * 主文档中可见 iframe 的 src，取不到时返回空列表。
+     */
+    private List<String> visibleIframeSources(PlaywrightPage page) {
+        try {
+            if (page.raw() == null) {
                 return List.of();
             }
+            Object value = page.raw().evaluate(
+                    "() => Array.from(document.querySelectorAll('iframe'))"
+                            + ".filter(f => f.offsetWidth || f.offsetHeight || f.getClientRects().length)"
+                            + ".map(f => f.src || '')");
+            if (!(value instanceof List<?> sources)) {
+                return List.of();
+            }
+            List<String> result = new ArrayList<>(sources.size());
+            for (Object source : sources) {
+                if (source != null && !source.toString().isBlank()) {
+                    result.add(safeUrl(source.toString()));
+                }
+            }
+            return result;
+        } catch (RuntimeException e) {
+            log.debug("读取 visible iframe src 失败，诊断信息跳过该部分", e);
+            return List.of();
         }
-        return page.extract(selectors.getItemSelector());
     }
 
     /**
