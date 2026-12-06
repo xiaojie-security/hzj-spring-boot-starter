@@ -266,6 +266,20 @@ stateDiagram-v2
 
 `saveStorageState()` 写入的 JSON 含 cookie/token：按密钥对待，不提交版本库，不回显内容。加载时文件不存在仅告警、不中断任务。
 
+**从日常浏览器搬登录态**：扩展（Cookie-Editor 等）导出的 JSON 与 Playwright 的 `storageState` 格式不同，直接丢给 `storageStatePath` 会加载 0 条或直接抛异常。用 `StorageStateConverter` 转一次：
+
+```java
+StorageStateConverter.Result result = StorageStateConverter.convert(
+        Path.of("D:/cookies.json"), Path.of("D:/state/taobao.json"));
+result.cookies().size();   // 规范化后条数（name/domain/path 去重）
+result.skipped();          // 字段缺失被丢弃的条数
+result.hasSessionCookie(); // 是否带上 cookie2 / t / _tb_token_ 等关键项
+```
+
+规范化的几个关键点：`expires` 统一成**秒**（会话 cookie 写 -1）、`sameSite` 归一为 `Strict/Lax/None`（`None` 强制 `secure`）、同 `name+domain+path` 去重并补齐属性。
+
+**预期要对齐**：cookie 解决「你是谁」，不解决「你像不像人」。若带 cookie 后页面仍要求人机校验，说明是浏览器指纹（CDP 痕迹、全新 profile、UA 与 cookie 不匹配）被判成自动化，继续加 cookie 没有意义——此时换真实浏览器配置（持久化 profile）或走官方接口。
+
 ### 6.4 任务级选项：失败通知 + 等待重试
 
 「失败怎么办」的四件事收在一个对象里，一次调用一份，互不影响：
