@@ -207,6 +207,8 @@ playwright:
 | `GET /demo/paginate?start=1&end=6&breakPage=2&retries=1` | 分页中途失败：停在断点，再用 `start=2` 续采 |
 | `GET /demo/notifications` | 查看示例通知器收到的通知摘要 |
 | `GET /taobao/search?keyword=华为手机&pageNo=1&humanWaitSeconds=90` | 淘宝采集：出现滑块时通知并原地等人工拖动，解开后继续；超时返回 `needHuman` |
+| `GET /taobao/state/import?src=D:/cookies.json&dst=D:/state/taobao.json` | 把浏览器扩展导出的 cookie 转成 Playwright storageState，并校验关键 cookie 是否带上 |
+| `GET /taobao/state/verify?path=D:/state/taobao.json` | 用指定登录态单独开一个浏览器验证：cookie 是否生效、是否仍要过滑块、能否拿到商品 |
 
 实测结果：
 
@@ -224,6 +226,30 @@ playwright:
 接入真实站点时需在适配器内额外处理：
 
 1. **登录态**：通过运行时 Provider 的 `storageStatePath` 复用登录态，或实现登录流程后 `saveStorageState()`。
+
+   **自己提供 cookie / UA 的做法**（推荐先这样试，成本最低）：
+
+   ```java
+   @Bean
+   public PlaywrightRuntimeConfigProvider playwrightRuntimeConfigProvider(
+           @Value("${playwright.storage-state:}") String storageState,
+           @Value("${playwright.user-agent:}") String userAgent) {
+       return () -> PlaywrightRuntimeConfig.builder()
+               .storageStatePath(storageState.isBlank() ? null : storageState)
+               .userAgent(userAgent.isBlank() ? null : userAgent)
+               .locale("zh-CN")                 // 与导出 cookie 的浏览器对齐
+               .timezoneId("Asia/Shanghai")
+               .build();
+   }
+   ```
+
+   导出与转换：在**日常 Chrome** 里登录/通过一次验证 → 用 Cookie-Editor 之类扩展导出 JSON（必须包含 httpOnly，`cookie2`/`t`/`_tb_token_` 都在 httpOnly 里）→ `GET /taobao/state/import` 转成 storageState → `GET /taobao/state/verify` 确认能拿到商品。
+
+   两个必须知道的坑：
+
+   - **cookie 解决的是「你是谁」，不解决「你像不像人」**。若 `verify` 显示 cookie 已加载但仍要过滑块，说明是浏览器指纹被判成自动化，换 cookie 无效，得换真实浏览器配置（持久化 profile）或走官方接口。
+   - UA 要么不填（用浏览器真实 UA），要么与导出 cookie 的浏览器完全一致；UA 与 cookie 的 `sgcookie` 不匹配会直接被判失败。
+
 2. **动态选择器**：站点改版时只改适配器中的选择器常量。
 3. **分页与翻页**：在适配器的 `search()` 中编排页码 URL 或点击「下一页」。
 4. **风控与频率**：控制访问频率，避免高频请求；不要绕过验证码、滑块等站点保护机制。遇到风控时可以用 `TaskNotifier` 把异常推给运营，由真人登录/处理后更新登录态，再继续下一轮任务。
