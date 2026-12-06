@@ -99,19 +99,30 @@ PlaywrightPage page = service.open(url, options);
 
 ### 人机校验：只检测，不绕过
 
-`CaptchaDetector` 按 URL 特征 → 选择器 → 可见文案三路识别验证码 / 滑块页：
+`CaptchaDetector` 按 URL 特征 → 校验 iframe 地址 → 选择器 → 可见文案四路识别验证码 / 滑块页：
 
 ```java
 CaptchaDetector detector = CaptchaDetector.builder()
         .keywords(List.of("请完成安全验证", "滑动验证"))      // 留空用内置保守关键词
         .selectors(List.of("#nc_1_wrapper"))
-        .urlPatterns(List.of("/verify"))
+        .urlPatterns(List.of("_____tmd_____", "punish"))      // 同时匹配子 frame 地址与 iframe src
         .build();
 
-page.assertNoCaptcha(detector);   // 命中抛 HumanChallengeException，交给任务选项去通知 + 重试
+page.assertNoCaptcha(detector);   // 命中抛 HumanChallengeException
+page.waitForHuman(detector, 120_000, 2_000);  // 原地等人工解开滑块，超时才抛
 ```
 
+淘宝 / 阿里系的滑块不是渲染在主文档里，而是把 `punish` 页面装进 `iframe`，所以只查主文档会漏判（最后报成「商品元素没匹配到」）。检测器会遍历所有 frame 逐帧判定。
+
 只识别、不破解：滑块和点选必须真人在真实浏览器里完成。示例工程里 `/demo/captcha-check` 用本地 `fixtures/challenge.html` 演示命中，`/demo/retry-task` 用抛 `HumanChallengeException` 的方式模拟「人工在重试预算内解决了验证码」。
+
+**人工接管用 `humanWait`，不要用 `retryWait`**：重试会新建上下文，人工刚解开的验证票据会丢。
+
+```java
+// 暂停 → 通知 → 人工在同一个窗口里拖滑块 → 继续采集
+PlaywrightTaskOptions options = PlaywrightTaskOptions.humanWait(Duration.ofSeconds(90), notifier);
+List<ProductItem> items = taobaoSiteAdapter.search("华为手机", 1, options);
+```
 
 ### 分页任务：起止页码 + 断点续采
 
@@ -195,6 +206,7 @@ playwright:
 | `GET /demo/paginate?start=1&end=6` | 分页采集：抓到空页自动结束，返回断点页 |
 | `GET /demo/paginate?start=1&end=6&breakPage=2&retries=1` | 分页中途失败：停在断点，再用 `start=2` 续采 |
 | `GET /demo/notifications` | 查看示例通知器收到的通知摘要 |
+| `GET /taobao/search?keyword=华为手机&pageNo=1&humanWaitSeconds=90` | 淘宝采集：出现滑块时通知并原地等人工拖动，解开后继续；超时返回 `needHuman` |
 
 实测结果：
 
