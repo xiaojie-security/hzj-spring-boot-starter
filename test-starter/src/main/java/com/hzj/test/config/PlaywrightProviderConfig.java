@@ -15,16 +15,13 @@ import java.util.concurrent.atomic.AtomicReference;
 @Configuration
 public class PlaywrightProviderConfig {
 
-    /**
-     * 可运行时刷新的运行时配置：每次任务 getConfig() 读取当前引用。
-     */
-    private final AtomicReference<PlaywrightRuntimeConfig> runtimeConfig =
-            new AtomicReference<>(PlaywrightRuntimeConfig.builder().build());
+
 
     @Bean
     public PlaywrightStaticConfigProvider playwrightStaticConfigProvider() {
         return () -> PlaywrightStaticConfig.builder()
                 .channel("chrome")
+                .headless(false)
                 .executablePath("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe")
                 .browsersPath("")
                 .build();
@@ -35,14 +32,9 @@ public class PlaywrightProviderConfig {
      */
     @Bean
     public PlaywrightRuntimeConfigProvider playwrightRuntimeConfigProvider() {
-        return runtimeConfig::get;
+        return () -> PlaywrightRuntimeConfig.builder().build();
     }
 
-    /**
-     * 演示运行时刷新配置：下一次任务即生效，无需重启或重建浏览器。
-     */
-    public void refreshRuntimeConfig(java.util.function.UnaryOperator<PlaywrightRuntimeConfig> updater) {
-        runtimeConfig.updateAndGet(updater);
-    }
+
 
 }
