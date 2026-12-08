@@ -1,5 +1,6 @@
 package com.hzj.playwright.core.client;
 
+import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
 import com.hzj.playwright.provider.entity.ProxyConfig;
@@ -84,6 +85,10 @@ public abstract class AbstractBrowserManager implements BrowserManager {
      */
     protected static BrowserType.LaunchOptions buildLaunchOptions(PlaywrightStaticConfig config) {
         PlaywrightStaticConfig source = config == null ? new PlaywrightStaticConfig() : config;
+        if (hasText(source.getChannel()) && hasText(source.getExecutablePath())) {
+            throw new PlaywrightStarterException("Playwright 静态配置冲突: channel 与 executablePath 互斥，"
+                    + "只能设置其中一个。使用系统 Chrome 时保留 channel；使用自定义内核时清空 channel 并设置 executablePath");
+        }
         BrowserType.LaunchOptions options = new BrowserType.LaunchOptions()
                 .setHeadless(source.isHeadless())
                 .setSlowMo(source.getSlowMo())
