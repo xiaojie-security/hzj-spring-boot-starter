@@ -84,6 +84,16 @@ public class PlaywrightPage implements AutoCloseable {
     private static final String EXTRACT_JS = loadScript("extract");
 
     /**
+     * 结构化抓取：对父选择器命中的每个节点，再按子选择器逐字段取值。
+     *
+     * <p>解决 {@link #extract(String)} 只能拿到元素自身属性、innerHTML 被截断 2000
+     * 字符的问题：电商卡片常把标题/价格放在子节点，用这个 API 一次拿到干净的
+     * 字段表，文本与常用属性（title / href / src / alt）同时返回，
+     * key 规则见 {@link #extractNested(String, Map)}。</p>
+     */
+    private static final String EXTRACT_NESTED_JS = loadScript("extract-nested");
+
+    /**
      * 抓取全部超链接。
      */
     private static final String LINKS_JS = loadScript("links");
@@ -444,6 +454,32 @@ public class PlaywrightPage implements AutoCloseable {
     public List<ExtractedElement> extract(String selector) {
         return parseList(evaluateJson(EXTRACT_JS, selector), new TypeReference<List<ExtractedElement>>() {
         });
+    }
+
+    /**
+     * 结构化抓取：父选择器命中每个节点后，在节点内部按子选择器逐字段取值。
+     *
+     * <p>返回每个父节点一行 Map，字段 key 规则：</p>
+     * <ul>
+     *     <li>{@code <字段名>}：子节点可见文本（多个命中以空格拼接）；</li>
+     *     <li>{@code <字段名>@title / @href / @src / @alt}：子节点对应属性；</li>
+     *     <li>{@code @id / @href / @data-spm-act-id / @data-id}：父节点自身属性。</li>
+     * </ul>
+     *
+     * <p>典型用法：电商卡片外层是链接、标题/价格/店铺在子节点，且 innerHTML 可能
+     * 超过 {@link #extract(String)} 的 2000 字符上限，此时用本方法按字段提取。</p>
+     *
+     * @param parentSelector 父节点选择器，例如商品卡片
+     * @param fields         字段名到子节点选择器的映射，可为空（此时只取父节点属性）
+     * @return 每个父节点一行的字段表，永不为 null
+     */
+    public List<Map<String, String>> extractNested(String parentSelector, Map<String, String> fields) {
+        Map<String, Object> arg = new java.util.LinkedHashMap<>();
+        arg.put("selector", parentSelector);
+        arg.put("fields", fields == null ? Map.of() : fields);
+        return parseList(evaluateJson(EXTRACT_NESTED_JS, arg),
+                new TypeReference<List<Map<String, String>>>() {
+                });
     }
 
     /**
