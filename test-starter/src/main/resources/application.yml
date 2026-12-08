@@ -12,7 +12,11 @@ playwright:
   # 登录态文件：由 /taobao/state/import 生成，也可用 /taobao/state/activate 动态切换
   # 留空表示每次任务用全新上下文（淘宝风控最不友好的模式）
   storage-state-path: ""
-  # 方式一（当前）：使用本机已安装的 Chrome，不需要内核，启动不下载
+  # 方式一（推荐应对风控）：CDP 接管用户手动打开并已登录的 Chrome
+  # 启动示例：chrome.exe --remote-debugging-port=9222 --user-data-dir=C:\tmp\chrome-cdp
+  # 填了 cdp-endpoint 后就不再自行启动浏览器，channel / headless 均被忽略
+  cdp-endpoint: ""
+  # 方式二：由 Starter 自行启动本机 Chrome（风控场景下不建议）
   # 注意 channel 与 executable-path 互斥，二者只能填一个
   channel: chrome
   # 方式二：已下载好内核时，清空 channel 并指定内核根目录，驱动直接从该目录读取

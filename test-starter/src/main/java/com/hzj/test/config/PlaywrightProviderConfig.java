@@ -35,10 +35,14 @@ public class PlaywrightProviderConfig {
      * 启动期静态配置：系统 Chrome + 有头模式，方便人工在窗口里拖滑块。
      */
     @Bean
-    public PlaywrightStaticConfigProvider playwrightStaticConfigProvider() {
+    public PlaywrightStaticConfigProvider playwrightStaticConfigProvider(
+            @Value("${playwright.cdp-endpoint:}") String cdpEndpoint) {
+        boolean cdpMode = StringUtils.hasText(cdpEndpoint);
         return () -> PlaywrightStaticConfig.builder()
-                .channel("chrome")
+                // CDP 模式下浏览器由用户启动，channel / headless 都不生效
+                .channel(cdpMode ? null : "chrome")
                 .headless(false)
+                .cdpEndpoint(cdpMode ? cdpEndpoint.trim() : null)
                 .build();
     }
 

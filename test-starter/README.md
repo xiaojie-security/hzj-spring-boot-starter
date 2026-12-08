@@ -34,6 +34,30 @@ Starter 采用纯 Provider 模式，**不读取 `application.yml` 自动装配**
 
 `application.yml` 里的 `playwright.*` 只被本示例的 Provider 手动读取，Starter 本身不绑定。
 
+### CDP 接管模式：用真实浏览器会话应对风控
+
+淘宝一类站点的滑块若返回 `error:kng6`，属于环境级拒绝：浏览器被判定为自动化，滑对也不会放过。此时换 cookie 无效——cookie 解决「你是谁」，解决不了「你像不像人」。
+
+Starter 支持直接接管用户手动打开的 Chrome：
+
+```bash
+chrome.exe --remote-debugging-port=9222 --user-data-dir=C:\tmp\chrome-cdp
+```
+
+在弹出的窗口里人工登录淘宝，然后在 `application.yml` 里打开：
+
+```yaml
+playwright:
+  cdp-endpoint: http://127.0.0.1:9222
+```
+
+几点关键语义：
+
+- 浏览器进程由用户启动，没有 Playwright 的自动化启动标记；`channel` / `headless` / `args` 全部忽略。
+- Starter 复用该浏览器的现有上下文（默认上下文），因此人工登录的 cookie 和刚解开的验证票据都在，不会因为任务重试而丢失。
+- 任务结束只关闭当前标签页，不会关掉用户的浏览器窗口；`storageStatePath` 在 CDP 模式下被忽略并给出警告。
+- 验证仍由真人完成，框架只负责检测、通知与等待，不做任何识别或绕过。
+
 ## 三、使用的三个层次
 
 ### 层次一：通用能力层（PlaywrightService）——一行式采集
@@ -208,6 +232,8 @@ playwright:
 | `GET /demo/notifications` | 查看示例通知器收到的通知摘要 |
 | `GET /taobao/search?keyword=华为手机&pageNo=1&humanWaitSeconds=90` | 淘宝采集：出现滑块时通知并原地等人工拖动，解开后继续；超时返回 `needHuman` |
 | `GET /taobao/state/import?src=D:/cookies.json&dst=D:/state/taobao.json` | 把浏览器扩展导出的 cookie 转成 Playwright storageState，并校验关键 cookie 是否带上 |
+| `GET /taobao/state/activate?path=D:/state/taobao.json` | 让后续任务使用已导入的登录态；下一次 `newPage()` 生效，无需重启。传空路径表示停用 |
+| `GET /taobao/state/current` | 查看当前生效的登录态文件路径 |
 | `GET /taobao/state/verify?path=D:/state/taobao.json` | 用指定登录态单独开一个浏览器验证：cookie 是否生效、是否仍要过滑块、能否拿到商品 |
 
 实测结果：
@@ -247,7 +273,7 @@ playwright:
 
    两个必须知道的坑：
 
-   - **cookie 解决的是「你是谁」，不解决「你像不像人」**。若 `verify` 显示 cookie 已加载但仍要过滑块，说明是浏览器指纹被判成自动化，换 cookie 无效，得换真实浏览器配置（持久化 profile）或走官方接口。
+   - **cookie 解决的是「你是谁」，不解决「你像不像人」**。若 `verify` 显示 cookie 已加载但仍要过滑块，说明浏览器指纹被判成自动化，换 cookie 无效。优先改用上文的 **CDP 接管模式**；持久化 profile 仍由 Playwright 启动，指纹问题不一定能解决；长期稳定则走官方接口。
    - UA 要么不填（用浏览器真实 UA），要么与导出 cookie 的浏览器完全一致；UA 与 cookie 的 `sgcookie` 不匹配会直接被判失败。
 
 2. **动态选择器**：站点改版时只改适配器中的选择器常量。
