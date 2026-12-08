@@ -351,7 +351,8 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     public ProductItem detail(String url, PlaywrightTaskOptions taskOptions) {
         Function<PlaywrightPage, ProductItem> action = page -> {
             page.open(url);
-            assertHumanGate(page);
+            // 详情页同样要遵守任务级人工接管选项，否则带 humanWait 的调用仍会在滑块前直接失败
+            assertHumanGate(page, taskOptions);
             ProductItem item = new ProductItem();
             applySource(item, null);
             item.setUrl(page.url());

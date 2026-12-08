@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -219,5 +220,28 @@ class TaobaoSiteAdapterTest {
         verify(page).waitForHuman(any(), anyDouble(), anyDouble());
         assertThat(notifications).isNotEmpty();
         assertThat(notifications.get(0).get("stage")).isEqualTo("captcha");
+    }
+
+    @Test
+    void detailShouldHonorHumanWaitOptions() {
+        PlaywrightService service = mock(PlaywrightService.class);
+        PlaywrightPage page = mock(PlaywrightPage.class);
+        when(page.url()).thenReturn("https://item.taobao.com/item.htm?id=123");
+        when(page.title()).thenReturn("测试商品");
+        when(page.detectCaptcha(any())).thenReturn("selector:#nc_1_wrapper");
+        when(page.waitForHuman(any(), anyDouble(), anyDouble())).thenReturn(page);
+        when(page.extract(anyString())).thenReturn(List.of());
+        when(service.execute(any(PlaywrightTaskOptions.class), any())).thenAnswer(invocation -> {
+            Function<PlaywrightPage, ProductItem> action = invocation.getArgument(1);
+            return action.apply(page);
+        });
+
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, null);
+        PlaywrightTaskOptions options = PlaywrightTaskOptions.humanWait(5000, null);
+        ProductItem item = adapter.detail("https://item.taobao.com/item.htm?id=123", options);
+
+        assertThat(item).isNotNull();
+        assertThat(item.getItemId()).isEqualTo("123");
+        verify(page).waitForHuman(any(), anyDouble(), anyDouble());
     }
 }
