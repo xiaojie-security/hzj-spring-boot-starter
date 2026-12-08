@@ -1,6 +1,7 @@
 package com.hzj.test.controller;
 
 import com.hzj.ecommerce.core.taobao.config.TaobaoSelectors;
+import com.hzj.test.config.PlaywrightProviderConfig;
 import com.hzj.playwright.core.client.impl.DefaultBrowserManager;
 import com.hzj.playwright.core.guard.CaptchaDetector;
 import com.hzj.playwright.core.guard.DefaultActionGuard;
@@ -50,6 +51,11 @@ public class StorageStateController {
     private final PlaywrightStaticConfig staticConfig;
 
     /**
+     * 运行时配置持有者：导入的登录态要真正生效，必须写回 Provider 的当前引用。
+     */
+    private final PlaywrightProviderConfig providerConfig;
+
+    /**
      * 把浏览器扩展导出的 cookie JSON 转成 storageState 文件。
      *
      * @param src 导出的 JSON 路径
@@ -71,6 +77,37 @@ public class StorageStateController {
         body.put("hint", result.hasSessionCookie()
                 ? "已包含登录/风控凭证，下一步用 /taobao/state/verify 验证是否真的能通过"
                 : "没有发现 cookie2 / t / _tb_token_ 等关键 cookie，导出时可能只选了当前域，或本来就没登录");
+        return body;
+    }
+
+    /**
+     * 让后续采集任务使用已导入的 storageState。
+     *
+     * <p>只替换运行时配置里的文件路径，下一次 newPage 生效，不需要重启应用。
+     * 传空路径表示停用登录态。</p>
+     *
+     * @param path storageState 文件路径，可为空
+     * @return 当前生效的登录态路径
+     */
+    @GetMapping("/activate")
+    public Object activate(@RequestParam(value = "path", required = false) String path) {
+        String active = providerConfig.activateStorageState(path);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ok", true);
+        body.put("active", active);
+        body.put("message", active == null
+                ? "已停用登录态，下一次任务起使用全新上下文"
+                : "已启用登录态: " + active + "，下一次任务起生效");
+        return body;
+    }
+
+    /**
+     * 查看当前生效的登录态文件路径。
+     */
+    @GetMapping("/current")
+    public Object current() {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("active", providerConfig.activeStorageStatePath());
         return body;
     }
 

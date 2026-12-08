@@ -9,7 +9,11 @@ spring:
 # Starter 本身不再绑定配置文件；真正来源由你实现的两个 Provider 决定。
 playwright:
   headless: true
+  # 登录态文件：由 /taobao/state/import 生成，也可用 /taobao/state/activate 动态切换
+  # 留空表示每次任务用全新上下文（淘宝风控最不友好的模式）
+  storage-state-path: ""
   # 方式一（当前）：使用本机已安装的 Chrome，不需要内核，启动不下载
+  # 注意 channel 与 executable-path 互斥，二者只能填一个
   channel: chrome
   # 方式二：已下载好内核时，清空 channel 并指定内核根目录，驱动直接从该目录读取
   # channel: ""

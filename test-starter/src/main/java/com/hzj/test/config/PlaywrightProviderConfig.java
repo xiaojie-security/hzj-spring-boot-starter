@@ -2,39 +2,95 @@ package com.hzj.test.config;
 
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
 import com.hzj.playwright.provider.PlaywrightStaticConfigProvider;
-import com.hzj.playwright.provider.entity.BrowserType;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.util.StringUtils;
 
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 
-
+/**
+ * 示例工程的双层 Provider 配置。
+ *
+ * <p><b>静态配置</b>在浏览器启动时读取一次；<b>运行时配置</b>在每次创建 Context 时读取，
+ * 因此把 storageStatePath 放进可刷新的引用里，人工导入登录态后下一次任务即可生效，
+ * 不需要重启应用。</p>
+ *
+ * <p>注意 channel 与 executablePath 互斥：用系统 Chrome 时只设 channel，
+ * 两个都设会导致浏览器启动参数冲突。想用自定义内核时清空 channel，改用 executablePath。</p>
+ */
 @Configuration
 public class PlaywrightProviderConfig {
 
+    /**
+     * 可刷新的运行时配置：Provider 每次返回当前引用，下一次 newPage 即生效。
+     */
+    private final AtomicReference<PlaywrightRuntimeConfig> runtimeConfig =
+            new AtomicReference<>(buildRuntimeConfig(null));
 
-
+    /**
+     * 启动期静态配置：系统 Chrome + 有头模式，方便人工在窗口里拖滑块。
+     */
     @Bean
     public PlaywrightStaticConfigProvider playwrightStaticConfigProvider() {
         return () -> PlaywrightStaticConfig.builder()
                 .channel("chrome")
                 .headless(false)
-                .executablePath("C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe")
-                .browsersPath("")
                 .build();
     }
 
     /**
-     * 运行时任务配置 Provider：每次 newPage() 时调用，不同任务可拿到不同配置。
+     * 运行时任务配置 Provider。应用启动时若配置了 store-state-path 则预先载入。
      */
     @Bean
-    public PlaywrightRuntimeConfigProvider playwrightRuntimeConfigProvider() {
-        return () -> PlaywrightRuntimeConfig.builder().build();
+    public PlaywrightRuntimeConfigProvider playwrightRuntimeConfigProvider(
+            @Value("${playwright.storage-state-path:}") String storageStatePath) {
+        if (StringUtils.hasText(storageStatePath)) {
+            runtimeConfig.set(buildRuntimeConfig(storageStatePath.trim()));
+        }
+        return runtimeConfig::get;
     }
 
+    /**
+     * 让后续任务使用指定 storageState 文件。
+     *
+     * @param path storageState 路径，传空表示不再加载登录态
+     * @return 当前生效的登录态路径，空表示未加载
+     */
+    public String activateStorageState(String path) {
+        String normalized = StringUtils.hasText(path) ? path.trim() : null;
+        runtimeConfig.set(buildRuntimeConfig(normalized));
+        return activeStorageStatePath();
+    }
 
+    /**
+     * 当前生效的登录态文件路径。
+     */
+    public String activeStorageStatePath() {
+        return runtimeConfig.get().getStorageStatePath();
+    }
 
+    /**
+     * 直接替换运行时配置，调试其他字段（UA、视口、代理等）时用。
+     */
+    public void refreshRuntimeConfig(UnaryOperator<PlaywrightRuntimeConfig> updater) {
+        runtimeConfig.updateAndGet(current -> {
+            PlaywrightRuntimeConfig next = updater.apply(current);
+            return next == null ? current : next;
+        });
+    }
+
+    /**
+     * 构建运行时配置：中文语言 / 上海时区，降低与站点预期的环境偏差。
+     */
+    private static PlaywrightRuntimeConfig buildRuntimeConfig(String storageStatePath) {
+        return PlaywrightRuntimeConfig.builder()
+                .storageStatePath(storageStatePath)
+                .locale("zh-CN")
+                .timezoneId("Asia/Shanghai")
+                .build();
+    }
 }
