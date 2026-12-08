@@ -27,7 +27,7 @@ Starter 采用纯 Provider 模式，**不读取 `application.yml` 自动装配**
 
 示例实现见 `config/PlaywrightProviderConfig.java`：
 
-- `PlaywrightStaticConfigProvider`：浏览器内核、通道、内核目录（browsersPath）、是否下载（downloadBrowser）、无头模式、超时——**构造时读取一次**。内核来源全部在这一处配置，无需任何环境变量。
+- `PlaywrightStaticConfigProvider`：**构造时读取一次**。先用 `launchMode` 选择启动模式，两种模式各带一组参数——`LAUNCH` 读 `launch`（内核、通道、内核目录、是否下载、无头、超时），`CDP` 读 `cdp`（调试地址、连接超时、附加头）。内核来源全部在这一处配置，无需任何环境变量。
 - `PlaywrightRuntimeConfigProvider`：视口、语言、登录态、等待策略、安全模式——**每次 `newPage()` 读取**，可运行时刷新。
 
 示例把运行时配置放在 `AtomicReference` 中，`refreshRuntimeConfig()` 可让下一次任务立即生效，无需重启或重建浏览器。真实项目可改为监听配置中心推送。
@@ -44,16 +44,19 @@ Starter 支持直接接管用户手动打开的 Chrome：
 chrome.exe --remote-debugging-port=9222 --user-data-dir=C:\tmp\chrome-cdp
 ```
 
-在弹出的窗口里人工登录淘宝，然后在 `application.yml` 里打开：
+在弹出的窗口里人工登录淘宝，然后在 `application.yml` 里把启动模式切到 CDP：
 
 ```yaml
 playwright:
+  launch-mode: CDP
   cdp-endpoint: http://127.0.0.1:9222
 ```
 
+`launch-mode: CDP` 时框架只读 `cdp.*` 参数；`launch-mode: LAUNCH`（默认）时只读 `launch.*` 参数，两种模式的参数互不混用。CDP 模式没填 `cdp.endpoint` 会在启动时快速失败。
+
 几点关键语义：
 
-- 浏览器进程由用户启动，没有 Playwright 的自动化启动标记；`channel` / `headless` / `args` 全部忽略。
+- 浏览器进程由用户启动，没有 Playwright 的自动化启动标记；`launch` 下的 `channel` / `headless` / `args` 全部忽略。
 - Starter 复用该浏览器的现有上下文（默认上下文），因此人工登录的 cookie 和刚解开的验证票据都在，不会因为任务重试而丢失。
 - 任务结束只关闭当前标签页，不会关掉用户的浏览器窗口；`storageStatePath` 在 CDP 模式下被忽略并给出警告。
 - 验证仍由真人完成，框架只负责检测、通知与等待，不做任何识别或绕过。

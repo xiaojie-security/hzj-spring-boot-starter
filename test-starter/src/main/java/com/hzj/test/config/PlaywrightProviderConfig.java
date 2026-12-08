@@ -2,6 +2,9 @@ package com.hzj.test.config;
 
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
 import com.hzj.playwright.provider.PlaywrightStaticConfigProvider;
+import com.hzj.playwright.provider.entity.BrowserLaunchMode;
+import com.hzj.playwright.provider.entity.CdpConfig;
+import com.hzj.playwright.provider.entity.LaunchConfig;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,8 +22,8 @@ import java.util.function.UnaryOperator;
  * 因此把 storageStatePath 放进可刷新的引用里，人工导入登录态后下一次任务即可生效，
  * 不需要重启应用。</p>
  *
- * <p>注意 channel 与 executablePath 互斥：用系统 Chrome 时只设 channel，
- * 两个都设会导致浏览器启动参数冲突。想用自定义内核时清空 channel，改用 executablePath。</p>
+ * <p>启动模式由 {@code playwright.launch-mode} 显式选择：LAUNCH 读 launch 参数，
+ * CDP 读 cdp 参数，两种参数互不混用。</p>
  */
 @Configuration
 public class PlaywrightProviderConfig {
@@ -32,18 +35,40 @@ public class PlaywrightProviderConfig {
             new AtomicReference<>(buildRuntimeConfig(null));
 
     /**
-     * 启动期静态配置：系统 Chrome + 有头模式，方便人工在窗口里拖滑块。
+     * 启动期静态配置：按 launch-mode 组装对应模式的参数。
      */
     @Bean
     public PlaywrightStaticConfigProvider playwrightStaticConfigProvider(
-            @Value("${playwright.cdp-endpoint:}") String cdpEndpoint) {
-        boolean cdpMode = StringUtils.hasText(cdpEndpoint);
-        return () -> PlaywrightStaticConfig.builder()
-                // CDP 模式下浏览器由用户启动，channel / headless 都不生效
-                .channel(cdpMode ? null : "chrome")
-                .headless(false)
-                .cdpEndpoint(cdpMode ? cdpEndpoint.trim() : null)
-                .build();
+            @Value("${playwright.launch-mode:LAUNCH}") String launchMode,
+            @Value("${playwright.cdp-endpoint:}") String cdpEndpoint,
+            @Value("${playwright.channel:chrome}") String channel) {
+        BrowserLaunchMode mode = parseMode(launchMode);
+        PlaywrightStaticConfig.PlaywrightStaticConfigBuilder builder =
+                PlaywrightStaticConfig.builder().launchMode(mode);
+        if (mode == BrowserLaunchMode.CDP) {
+            builder.cdp(CdpConfig.builder()
+                    .endpoint(StringUtils.hasText(cdpEndpoint) ? cdpEndpoint.trim() : null)
+                    .build());
+        } else {
+            builder.launch(LaunchConfig.builder()
+                    .channel(StringUtils.hasText(channel) ? channel.trim() : null)
+                    // 有头模式方便人工在窗口里拖滑块
+                    .headless(false)
+                    .build());
+        }
+        PlaywrightStaticConfig staticConfig = builder.build();
+        return () -> staticConfig;
+    }
+
+    private static BrowserLaunchMode parseMode(String value) {
+        if (!StringUtils.hasText(value)) {
+            return BrowserLaunchMode.LAUNCH;
+        }
+        try {
+            return BrowserLaunchMode.valueOf(value.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("playwright.launch-mode 只能是 LAUNCH 或 CDP，当前值: " + value, e);
+        }
     }
 
     /**
