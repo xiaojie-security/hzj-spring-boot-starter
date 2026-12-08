@@ -309,4 +309,51 @@ class TaobaoSiteAdapterTest {
         assertThat(item.getItemId()).isEqualTo("123");
         verify(page).waitForHuman(any(), anyDouble(), anyDouble());
     }
+
+    @Test
+    void detailShouldParseNewDomStructure() {
+        PlaywrightService service = mock(PlaywrightService.class);
+        PlaywrightPage page = mock(PlaywrightPage.class);
+        when(page.url()).thenReturn("https://detail.tmall.com/item.htm?id=1080830820725");
+        when(page.title()).thenReturn("页面标题兜底");
+        when(page.detectCaptcha(any())).thenReturn(null);
+
+        // 按选择器返回新版详情页节点：标题走 title 属性，价格/店铺走 innerText，主图走 src
+        when(page.extract(anyString())).thenAnswer(invocation -> {
+            String selector = invocation.getArgument(0);
+            if (selector.contains("mainTitle--")) {
+                Map<String, String> attrs = new LinkedHashMap<>();
+                attrs.put("title", "HUAWEI Mate 90 Pro 麒麟9035 华为官方旗舰店");
+                return List.of(ExtractedElement.builder().tag("span")
+                        .text("HUAWEI Mate 90 Pro 麒麟9035 华为官方旗舰店")
+                        .attributes(attrs).build());
+            }
+            if (selector.contains("highlightPrice--")) {
+                return List.of(ExtractedElement.builder().tag("div").text("￥6999起").build());
+            }
+            if (selector.contains("shopName--")) {
+                return List.of(ExtractedElement.builder().tag("span").text("华为官方旗舰店").build());
+            }
+            if (selector.contains("mainPic--")) {
+                Map<String, String> attrs = new LinkedHashMap<>();
+                attrs.put("src", "//img.alicdn.com/imgextra/main.jpg");
+                return List.of(ExtractedElement.builder().tag("img").attributes(attrs).build());
+            }
+            return List.of();
+        });
+        when(service.execute(any())).thenAnswer(invocation -> {
+            Function<PlaywrightPage, ProductItem> action = invocation.getArgument(0);
+            return action.apply(page);
+        });
+
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, null);
+        ProductItem item = adapter.detail("https://item.taobao.com/item.htm?id=1080830820725");
+
+        assertThat(item).isNotNull();
+        assertThat(item.getItemId()).isEqualTo("1080830820725");
+        assertThat(item.getTitle()).isEqualTo("HUAWEI Mate 90 Pro 麒麟9035 华为官方旗舰店");
+        assertThat(item.getPrice()).isEqualByComparingTo("6999.00");
+        assertThat(item.getShopName()).isEqualTo("华为官方旗舰店");
+        assertThat(item.getImageUrl()).isEqualTo("https://img.alicdn.com/imgextra/main.jpg");
+    }
 }
