@@ -9,23 +9,5 @@ spring:
 # Starter 本身不再绑定配置文件；真正来源由你实现的两个 Provider 决定。
 playwright:
   # 启动模式：LAUNCH（Starter 自行启动，默认）或 CDP（接管用户已登录的浏览器）
-  launch-mode: LAUNCH
-  # 登录态文件：由 /taobao/state/import 生成，也可用 /taobao/state/activate 动态切换
-  # 留空表示每次任务用全新上下文（淘宝风控最不友好的模式）；CDP 模式下此项被忽略
-  storage-state-path: ""
-
-  # ===== LAUNCH 模式专属参数 =====
-  # channel 与 executable-path 互斥，二者只能填一个；留空则用 Playwright 自带内核
-  channel: chrome
-  # headless 由 Provider 固定为 false（有头便于人工拖滑块），需要无头可改 Provider
-  # 已下载好内核时，清空 channel 并指定内核根目录，驱动直接从该目录读取
-  # channel: ""
-  # browsers-path: D:/ms-playwright
-  # 确实要驱动联网下载内核时才设为 true（默认 false）
-  # download-browser: true
-
-  # ===== CDP 模式专属参数（launch-mode: CDP 时生效）=====
-  # 启动示例：chrome.exe --remote-debugging-port=9222 --user-data-dir=C:\tmp\chrome-cdp
-  # 在窗口里人工登录目标站点后，框架接管这个会话；channel 等 LAUNCH 参数全部忽略
-  cdp-endpoint: ""
-  # cdp-connect-timeout: 30000
+  launch-mode: CDP
+  cdp-endpoint: "http://127.0.0.1:9222"

@@ -38,10 +38,6 @@ public class TaobaoController {
      */
     private static final long DEFAULT_HUMAN_WAIT_SECONDS = 90;
 
-    /**
-     * 分页接口默认结束页；配合 stopOnEmptyPage=true，采到空页会提前结束。
-     */
-    private static final int DEFAULT_END_PAGE = 3;
 
     /**
      * 分页接口默认页间隔：2 秒，避免高频访问。
@@ -81,12 +77,10 @@ public class TaobaoController {
     @GetMapping("/pages")
     public Object pages(@RequestParam("keyword") String keyword,
                         @RequestParam(value = "startPage", defaultValue = "1") int startPage,
-                        @RequestParam(value = "endPage", defaultValue = "" + DEFAULT_END_PAGE) int endPage,
-                        @RequestParam(value = "pageIntervalMs",
-                                defaultValue = "" + DEFAULT_PAGE_INTERVAL_MILLIS) long pageIntervalMs,
+                        @RequestParam(value = "endPage", defaultValue = "3") int endPage,
+                        @RequestParam(value = "pageIntervalMs", defaultValue = "2000") long pageIntervalMs,
                         @RequestParam(value = "stopOnEmptyPage", defaultValue = "true") boolean stopOnEmptyPage,
-                        @RequestParam(value = "humanWaitSeconds",
-                                defaultValue = "" + DEFAULT_HUMAN_WAIT_SECONDS) long humanWaitSeconds) {
+                        @RequestParam(value = "humanWaitSeconds", defaultValue = "90") long humanWaitSeconds) {
         PlaywrightPageTaskOptions pageOptions = PlaywrightPageTaskOptions.builder()
                 .startPage(startPage)
                 .endPage(endPage)
