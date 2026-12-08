@@ -1,6 +1,9 @@
 package com.hzj.playwright.core.client;
 
 import com.hzj.playwright.exception.PlaywrightStarterException;
+import com.hzj.playwright.provider.entity.BrowserLaunchMode;
+import com.hzj.playwright.provider.entity.CdpConfig;
+import com.hzj.playwright.provider.entity.LaunchConfig;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
 import com.hzj.playwright.provider.entity.ProxyConfig;
@@ -44,7 +47,8 @@ public abstract class AbstractBrowserManager implements BrowserManager {
     /**
      * 创建 Playwright 底层对象。
      *
-     * <p>所有内核相关配置统一来自 {@link PlaywrightStaticConfig}，不散落在系统属性或环境变量中：</p>
+     * <p>内核相关配置只读取启动模式对应的那一组：CDP 模式不启动浏览器，
+     * 直接跳过内核下载；普通模式读 {@link LaunchConfig}：</p>
      * <ul>
      *     <li>{@code downloadBrowser=false}（默认）→ 注入 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1，不下载；</li>
      *     <li>{@code browsersPath} 非空 → 注入 PLAYWRIGHT_BROWSERS_PATH，驱动从该目录读取已下载内核；</li>
@@ -60,34 +64,37 @@ public abstract class AbstractBrowserManager implements BrowserManager {
     public static Playwright assembly(PlaywrightStaticConfig config) {
         log.info("assembly 创建 Playwright 实例");
         PlaywrightStaticConfig source = config == null ? new PlaywrightStaticConfig() : config;
+        LaunchConfig launch = source.resolveLaunch();
         java.util.Map<String, String> env = new java.util.HashMap<>();
 
-        if (source.isDownloadBrowser()) {
+        if (isCdpMode(source)) {
+            env.put("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1");
+            log.info("assembly CDP 模式不启动浏览器，跳过内核下载");
+        } else if (launch.isDownloadBrowser()) {
             log.info("assembly 按配置允许驱动下载浏览器内核（downloadBrowser=true）");
         } else {
             env.put("PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD", "1");
             log.info("assembly 按配置跳过内核下载（downloadBrowser=false）");
         }
 
-        if (hasText(source.getBrowsersPath())) {
-            env.put("PLAYWRIGHT_BROWSERS_PATH", source.getBrowsersPath());
-            log.info("assembly 按配置从指定目录读取内核: {}", source.getBrowsersPath());
+        if (hasText(launch.getBrowsersPath())) {
+            env.put("PLAYWRIGHT_BROWSERS_PATH", launch.getBrowsersPath());
+            log.info("assembly 按配置从指定目录读取内核: {}", launch.getBrowsersPath());
         }
 
         return Playwright.create(new Playwright.CreateOptions().setEnv(env));
     }
 
     /**
-     * 根据启动期配置构建浏览器启动参数。
+     * 构建普通模式的浏览器启动参数，只读取 {@link LaunchConfig}。
      *
-     * @param config 启动期静态配置
+     * @param config 普通模式参数，可为空（此时按默认配置启动）
      * @return 启动参数
      */
-    protected static BrowserType.LaunchOptions buildLaunchOptions(PlaywrightStaticConfig config) {
-        PlaywrightStaticConfig source = config == null ? new PlaywrightStaticConfig() : config;
-        // CDP 模式根本不启动浏览器，启动参数不会用到，没必要因为历史配置互相冲突而失败
-        if (!isCdpMode(source) && hasText(source.getChannel()) && hasText(source.getExecutablePath())) {
-            throw new PlaywrightStarterException("Playwright 静态配置冲突: channel 与 executablePath 互斥，"
+    protected static BrowserType.LaunchOptions buildLaunchOptions(LaunchConfig config) {
+        LaunchConfig source = config == null ? new LaunchConfig() : config;
+        if (hasText(source.getChannel()) && hasText(source.getExecutablePath())) {
+            throw new PlaywrightStarterException("Playwright 启动配置冲突: channel 与 executablePath 互斥，"
                     + "只能设置其中一个。使用系统 Chrome 时保留 channel；使用自定义内核时清空 channel 并设置 executablePath");
         }
         BrowserType.LaunchOptions options = new BrowserType.LaunchOptions()
@@ -110,7 +117,21 @@ public abstract class AbstractBrowserManager implements BrowserManager {
     }
 
     /**
-     * 按启动期配置选择内核并启动浏览器。
+     * 兼容入口：按静态配置的启动模式构建启动参数。
+     *
+     * @param config 启动期静态配置
+     * @return 启动参数
+     */
+    protected static BrowserType.LaunchOptions buildLaunchOptions(PlaywrightStaticConfig config) {
+        PlaywrightStaticConfig source = config == null ? new PlaywrightStaticConfig() : config;
+        if (isCdpMode(source)) {
+            throw new PlaywrightStarterException("启动模式为 CDP，不构建启动参数；请改用 connect() 接管浏览器");
+        }
+        return buildLaunchOptions(source.resolveLaunch());
+    }
+
+    /**
+     * 按启动期配置选择内核并启动浏览器（仅普通模式）。
      *
      * @param playwright Playwright 实例
      * @param config     启动期静态配置
@@ -119,10 +140,14 @@ public abstract class AbstractBrowserManager implements BrowserManager {
     protected static Browser launch(Playwright playwright, PlaywrightStaticConfig config) {
         Objects.requireNonNull(playwright, "Playwright 实例不能为空");
         PlaywrightStaticConfig source = config == null ? new PlaywrightStaticConfig() : config;
-        BrowserType.LaunchOptions options = buildLaunchOptions(source);
-        return switch (source.getBrowserType() == null
+        if (isCdpMode(source)) {
+            throw new PlaywrightStarterException("启动模式为 CDP，不能调用 launch()；请改用 connect() 接管浏览器");
+        }
+        LaunchConfig launch = source.resolveLaunch();
+        BrowserType.LaunchOptions options = buildLaunchOptions(launch);
+        return switch (launch.getBrowserType() == null
                 ? com.hzj.playwright.provider.entity.BrowserType.CHROMIUM
-                : source.getBrowserType()) {
+                : launch.getBrowserType()) {
             case FIREFOX -> playwright.firefox().launch(options);
             case WEBKIT -> playwright.webkit().launch(options);
             default -> playwright.chromium().launch(options);
@@ -130,35 +155,69 @@ public abstract class AbstractBrowserManager implements BrowserManager {
     }
 
     /**
-     * 是否处于 CDP 接管模式。
+     * 是否处于 CDP 接管模式，由 {@code launchMode} 显式决定。
      *
      * @param config 启动期静态配置
      * @return true 表示接管外部浏览器而不是自行启动
      */
     public static boolean isCdpMode(PlaywrightStaticConfig config) {
-        return config != null && hasText(config.getCdpEndpoint());
+        return config != null && config.isCdpMode();
     }
 
     /**
-     * 通过 CDP 接管用户已经打开的浏览器。
+     * 校验静态配置与所选启动模式是否匹配，不匹配时快速失败。
+     *
+     * @param config 启动期静态配置
+     */
+    public static void validate(PlaywrightStaticConfig config) {
+        PlaywrightStaticConfig source = config == null ? new PlaywrightStaticConfig() : config;
+        BrowserLaunchMode mode = source.getLaunchMode();
+        if (mode == null) {
+            throw new PlaywrightStarterException("Playwright 启动模式 launchMode 不能为空，可选值: LAUNCH / CDP");
+        }
+        if (mode == BrowserLaunchMode.CDP) {
+            CdpConfig cdp = source.resolveCdp();
+            if (!hasText(cdp.getEndpoint())) {
+                throw new PlaywrightStarterException("启动模式为 CDP，cdp.endpoint 不能为空");
+            }
+            LaunchConfig launch = source.resolveLaunch();
+            if (hasText(launch.getChannel()) || hasText(launch.getExecutablePath())) {
+                log.warn("validate 启动模式为 CDP，launch.channel / launch.executablePath 将被忽略");
+            }
+        } else {
+            CdpConfig cdp = source.resolveCdp();
+            if (hasText(cdp.getEndpoint())) {
+                log.warn("validate 启动模式为 LAUNCH，cdp.endpoint 将被忽略；如需接管浏览器请设置 launchMode=CDP");
+            }
+        }
+    }
+
+    /**
+     * 通过 CDP 接管用户已经打开的浏览器，只读取 {@link CdpConfig}。
      *
      * <p>与 {@link #launch} 二选一：接管模式下浏览器进程由用户控制，启动参数全部忽略，
      * 登录态也来自该浏览器本身而不是 storageStatePath。</p>
      *
      * @param playwright Playwright 实例
-     * @param config     启动期静态配置，必须带 cdpEndpoint
+     * @param config     启动期静态配置，launchMode 必须为 CDP 且 cdp.endpoint 非空
      * @return 已连接的 Browser
      */
     protected static Browser connect(Playwright playwright, PlaywrightStaticConfig config) {
         Objects.requireNonNull(playwright, "Playwright 实例不能为空");
         PlaywrightStaticConfig source = config == null ? new PlaywrightStaticConfig() : config;
+        validate(source);
         if (!isCdpMode(source)) {
-            throw new PlaywrightStarterException("CDP 接管的 cdpEndpoint 不能为空");
+            throw new PlaywrightStarterException("启动模式不是 CDP，不能调用 connect()；请设置 launchMode=CDP");
         }
-        String endpoint = source.getCdpEndpoint().trim();
+        CdpConfig cdp = source.resolveCdp();
+        String endpoint = cdp.getEndpoint().trim();
+        BrowserType.ConnectOverCDPOptions options = new BrowserType.ConnectOverCDPOptions()
+                .setTimeout(cdp.getTimeout());
+        if (cdp.getHeaders() != null && !cdp.getHeaders().isEmpty()) {
+            options.setHeaders(cdp.getHeaders());
+        }
         log.info("connect 通过 CDP 接管浏览器: {}", endpoint);
-        return playwright.chromium().connectOverCDP(endpoint,
-                new BrowserType.ConnectOverCDPOptions().setTimeout(source.getTimeout()));
+        return playwright.chromium().connectOverCDP(endpoint, options);
     }
 
     /**

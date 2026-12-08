@@ -10,6 +10,7 @@ import com.hzj.playwright.core.task.TaskRetrySupport;
 import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
 import com.hzj.playwright.provider.PlaywrightStaticConfigProvider;
+import com.hzj.playwright.provider.entity.LaunchConfig;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
 import com.microsoft.playwright.Browser;
@@ -51,8 +52,10 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
                 "PlaywrightRuntimeConfigProvider 不能为空");
         this.staticConfig = staticConfig == null ? new PlaywrightStaticConfig() : staticConfig;
         this.actionGuard = actionGuard == null ? new DefaultActionGuard() : actionGuard;
-        log.info("DefaultBrowserManager 已读取启动期配置，内核: {}, 无头模式: {}",
-                this.staticConfig.getBrowserType(), this.staticConfig.isHeadless());
+        validate(this.staticConfig);
+        LaunchConfig launch = this.staticConfig.resolveLaunch();
+        log.info("DefaultBrowserManager 已读取启动期配置，启动模式: {}, 内核: {}, 无头模式: {}",
+                this.staticConfig.getLaunchMode(), launch.getBrowserType(), launch.isHeadless());
     }
 
     /**
@@ -86,7 +89,7 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
                 current = isCdpMode() ? connect(playwright, staticConfig) : launch(playwright, staticConfig);
                 browser = current;
                 log.info("getBrowser 浏览器就绪，模式: {}, 内核: {}",
-                        isCdpMode() ? "CDP 接管" : "自行启动", staticConfig.getBrowserType());
+                        isCdpMode() ? "CDP 接管" : "自行启动", staticConfig.resolveLaunch().getBrowserType());
             }
             return current;
         }
@@ -186,7 +189,7 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
         try {
             context = resolveContext(runtimeConfig);
             return new PlaywrightPage(context, context.newPage(), runtimeConfig,
-                    staticConfig.getTimeout(), actionGuard, ownContext);
+                    staticConfig.resolveTimeout(), actionGuard, ownContext);
         } catch (RuntimeException e) {
             if (ownContext && context != null) {
                 try {
