@@ -118,6 +118,71 @@ class TaobaoSiteAdapterTest {
     }
 
     @Test
+    void shouldMapNewTaobaoCardFields() {
+        Map<String, String> row = new LinkedHashMap<>();
+        row.put("@id", "item_id_790408217434");
+        row.put("@href", "//item.taobao.com/item.htm?id=790408217434&ns=1&spm=a21n57");
+        row.put("@data-spm-act-id", "790408217434");
+        row.put("title@title", "TEST ECOSAR 2.2软件安装包毒性分析软件配置JAVA送学习教程视频");
+        row.put("title", "TEST ECOSAR 2.2软件安装包毒性分析软件配置JAVA送学习教程视频");
+        row.put("priceInt", "11");
+        row.put("sales", "200+人付款");
+        row.put("location", "广东 深圳");
+        row.put("shop", "5年老店 五星科研");
+        row.put("image@src", "https://g-search3.alicdn.com/img/bao/uploaded/i4/test.jpg");
+        row.put("badge", "24小时内发 包邮 公益宝贝");
+
+        ProductItem item = adapter().mapCard(row);
+
+        assertThat(item).isNotNull();
+        assertThat(item.getItemId()).isEqualTo("790408217434");
+        assertThat(item.getUrl()).startsWith("https://item.taobao.com/item.htm?id=790408217434");
+        assertThat(item.getTitle()).contains("ECOSAR 2.2");
+        assertThat(item.getPrice()).isEqualByComparingTo("11.00");
+        assertThat(item.getSalesCount()).isEqualTo(200L);
+        assertThat(item.getSalesCountText()).isEqualTo("200+人付款");
+        assertThat(item.getShopName()).isEqualTo("5年老店 五星科研");
+        assertThat(item.getLocation()).isEqualTo("广东 深圳");
+        assertThat(item.getImageUrl()).startsWith("https://g-search3.alicdn.com/");
+        assertThat(item.getTags()).contains("包邮");
+    }
+
+    @Test
+    void shouldPreferNestedFieldsOnParsePage() {
+        PlaywrightPage page = mock(PlaywrightPage.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        when(page.extract(selectors.getItemSelector())).thenReturn(List.of(
+                ExtractedElement.builder().tag("a").attributes(Map.of("class", "doubleCardWrapperAdapt--xxx")).build()));
+        Map<String, String> row = new LinkedHashMap<>();
+        row.put("@id", "item_id_888");
+        row.put("@href", "//item.taobao.com/item.htm?id=888");
+        row.put("title", "新版结构化商品");
+        row.put("priceInt", "9");
+        when(page.extractNested(anyString(), any())).thenReturn(List.of(row));
+
+        List<ProductItem> items = adapter().parseCurrentPage(page, 1);
+
+        assertThat(items).hasSize(1);
+        assertThat(items.get(0).getItemId()).isEqualTo("888");
+        assertThat(items.get(0).getPrice()).isEqualByComparingTo("9.00");
+        verify(page).extractNested(anyString(), any());
+    }
+
+    @Test
+    void shouldMapCardPriceWithFloatPart() {
+        Map<String, String> row = new LinkedHashMap<>();
+        row.put("@href", "//item.taobao.com/item.htm?id=12345");
+        row.put("title", "带小数价格");
+        row.put("priceInt", "129");
+        row.put("priceFloat", "50");
+
+        ProductItem item = adapter().mapCard(row);
+
+        assertThat(item).isNotNull();
+        assertThat(item.getPrice()).isEqualByComparingTo("129.50");
+    }
+
+    @Test
     void shouldBuildSearchUrlWithOffsetAndEncoding() {
         String first = adapter().searchUrl("蓝牙耳机", 1);
         String third = adapter().searchUrl("蓝牙 耳机", 3);
