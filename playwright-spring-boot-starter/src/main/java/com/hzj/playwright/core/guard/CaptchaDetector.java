@@ -1,5 +1,6 @@
 package com.hzj.playwright.core.guard;
 
+import com.microsoft.playwright.ElementHandle;
 import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
@@ -120,9 +121,11 @@ public class CaptchaDetector {
             }
             List<Scope> scopes = scopes(page, mainUrl);
 
-            // 子 frame 的地址：punish 页整页装在 iframe 里时主文档 URL 不带任何特征
+            // 子 frame 的地址：punish 页整页装在 iframe 里时主文档 URL 不带任何特征。
+            // 只判定仍在页面里可见的 frame：验证通过后淘宝常把 punish iframe 隐藏而非移除，
+            // 其 URL 仍含 _____tmd_____，若不过滤可见性会一直误判为「校验未解除」。
             for (Scope scope : scopes) {
-                if (scope.main()) {
+                if (scope.main() || !scope.visible()) {
                     continue;
                 }
                 String hit = matchUrl(scope.url(), "frame-url:");
@@ -182,13 +185,36 @@ public class CaptchaDetector {
                 log.debug("frame 数量超过 {}，其余帧不做人机校验检测", MAX_FRAMES);
                 break;
             }
-            result.add(new Scope(index == 0, safeFrameUrl(frame), frame::locator));
+            result.add(new Scope(index == 0, safeFrameUrl(frame), frame::locator,
+                    index == 0 || frameIsVisible(frame)));
             index++;
         }
         if (result.isEmpty()) {
-            result.add(new Scope(true, mainUrl, page::locator));
+            result.add(new Scope(true, mainUrl, page::locator, true));
         }
         return result;
+    }
+
+    /**
+     * 子 frame 对应的 iframe 元素当前是否可见。
+     *
+     * <p>取不到 {@code frameElement()}（Mock 页面、iframe 已 detach）时保守返回 true，
+     * 宁可多判一次也不能漏掉真实的校验弹层；只有明确取到元素且不可见时才认定为残留 frame。</p>
+     *
+     * @param frame 子 frame
+     * @return true 表示可见或无法判定
+     */
+    private static boolean frameIsVisible(Frame frame) {
+        try {
+            ElementHandle element = frame.frameElement();
+            if (element == null) {
+                return true;
+            }
+            return element.isVisible();
+        } catch (RuntimeException e) {
+            log.debug("读取 frameElement 可见性失败，按可见处理", e);
+            return true;
+        }
     }
 
     private String matchUrl(String url, String prefix) {
@@ -285,8 +311,9 @@ public class CaptchaDetector {
      * @param main    是否为主文档
      * @param url     该作用域的地址
      * @param locator 该作用域的选择器入口
+     * @param visible 该作用域的 iframe 元素是否可见（主文档恒为 true）
      */
-    private record Scope(boolean main, String url, LocatorSource locator) {
+    private record Scope(boolean main, String url, LocatorSource locator, boolean visible) {
     }
 
     /**
