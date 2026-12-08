@@ -104,14 +104,26 @@ public class PlaywrightPage implements AutoCloseable {
     private final double defaultTimeout;
     private final ActionGuard actionGuard;
 
+    /**
+     * 上下文是否由本页面独占。CDP 接管模式下为 false：上下文属于用户浏览器，
+     * 任务结束只能关页面，关掉上下文会把用户已登录的窗口一起关掉。
+     */
+    private final boolean ownContext;
+
     public PlaywrightPage(BrowserContext context, Page page, PlaywrightRuntimeConfig config,
                           double defaultTimeout, ActionGuard actionGuard) {
+        this(context, page, config, defaultTimeout, actionGuard, true);
+    }
+
+    public PlaywrightPage(BrowserContext context, Page page, PlaywrightRuntimeConfig config,
+                          double defaultTimeout, ActionGuard actionGuard, boolean ownContext) {
         this.context = Objects.requireNonNull(context, "BrowserContext 不能为空");
         this.page = Objects.requireNonNull(page, "Page 不能为空");
         this.config = config == null ? new PlaywrightRuntimeConfig() : config;
         this.defaultTimeout = defaultTimeout > 0 ? defaultTimeout : 30000;
         this.actionGuard = actionGuard == null ? (risk, description, safeMode) -> {
         } : actionGuard;
+        this.ownContext = ownContext;
         this.page.setDefaultTimeout(this.defaultTimeout);
         this.page.setDefaultNavigationTimeout(this.defaultTimeout);
 
@@ -588,9 +600,14 @@ public class PlaywrightPage implements AutoCloseable {
     @Override
     public void close() {
         try {
-            context.close();
+            if (ownContext) {
+                context.close();
+            } else {
+                // CDP 模式：只关当前标签页，用户浏览器与其他标签页保持原样
+                page.close();
+            }
         } catch (RuntimeException e) {
-            log.debug("close 关闭页面上下文时忽略异常", e);
+            log.debug("close 释放页面时忽略异常", e);
         }
     }
 

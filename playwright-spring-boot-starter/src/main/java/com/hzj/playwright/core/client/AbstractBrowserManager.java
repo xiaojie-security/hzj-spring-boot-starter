@@ -85,7 +85,8 @@ public abstract class AbstractBrowserManager implements BrowserManager {
      */
     protected static BrowserType.LaunchOptions buildLaunchOptions(PlaywrightStaticConfig config) {
         PlaywrightStaticConfig source = config == null ? new PlaywrightStaticConfig() : config;
-        if (hasText(source.getChannel()) && hasText(source.getExecutablePath())) {
+        // CDP 模式根本不启动浏览器，启动参数不会用到，没必要因为历史配置互相冲突而失败
+        if (!isCdpMode(source) && hasText(source.getChannel()) && hasText(source.getExecutablePath())) {
             throw new PlaywrightStarterException("Playwright 静态配置冲突: channel 与 executablePath 互斥，"
                     + "只能设置其中一个。使用系统 Chrome 时保留 channel；使用自定义内核时清空 channel 并设置 executablePath");
         }
@@ -126,6 +127,38 @@ public abstract class AbstractBrowserManager implements BrowserManager {
             case WEBKIT -> playwright.webkit().launch(options);
             default -> playwright.chromium().launch(options);
         };
+    }
+
+    /**
+     * 是否处于 CDP 接管模式。
+     *
+     * @param config 启动期静态配置
+     * @return true 表示接管外部浏览器而不是自行启动
+     */
+    public static boolean isCdpMode(PlaywrightStaticConfig config) {
+        return config != null && hasText(config.getCdpEndpoint());
+    }
+
+    /**
+     * 通过 CDP 接管用户已经打开的浏览器。
+     *
+     * <p>与 {@link #launch} 二选一：接管模式下浏览器进程由用户控制，启动参数全部忽略，
+     * 登录态也来自该浏览器本身而不是 storageStatePath。</p>
+     *
+     * @param playwright Playwright 实例
+     * @param config     启动期静态配置，必须带 cdpEndpoint
+     * @return 已连接的 Browser
+     */
+    protected static Browser connect(Playwright playwright, PlaywrightStaticConfig config) {
+        Objects.requireNonNull(playwright, "Playwright 实例不能为空");
+        PlaywrightStaticConfig source = config == null ? new PlaywrightStaticConfig() : config;
+        if (!isCdpMode(source)) {
+            throw new PlaywrightStarterException("CDP 接管的 cdpEndpoint 不能为空");
+        }
+        String endpoint = source.getCdpEndpoint().trim();
+        log.info("connect 通过 CDP 接管浏览器: {}", endpoint);
+        return playwright.chromium().connectOverCDP(endpoint,
+                new BrowserType.ConnectOverCDPOptions().setTimeout(source.getTimeout()));
     }
 
     /**

@@ -60,6 +60,19 @@ public class PlaywrightStaticConfig {
     private boolean downloadBrowser = false;
 
     /**
+     * CDP 调试地址，例如 {@code http://127.0.0.1:9222}。
+     *
+     * <p>非空时不再启动新浏览器，而是接管用户手动打开并已登录的 Chrome 会话。
+     * 此时 channel / executablePath / headless / args 都不再生效：浏览器由用户启动，
+     * 没有自动化启动标记，风控识别风险显著低于 Playwright 自行启动的浏览器。</p>
+     *
+     * <p>启动方式示例：
+     * {@code chrome.exe --remote-debugging-port=9222 --user-data-dir=C:\tmp\chrome-cdp}，
+     * 然后在窗口里人工登录目标站点。</p>
+     */
+    private String cdpEndpoint;
+
+    /**
      * 每步操作减速毫秒数，默认 0。
      */
     @Builder.Default
