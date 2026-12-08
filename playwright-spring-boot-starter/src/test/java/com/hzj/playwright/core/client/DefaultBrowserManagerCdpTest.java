@@ -3,6 +3,8 @@ package com.hzj.playwright.core.client;
 import com.hzj.playwright.core.client.impl.DefaultBrowserManager;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.exception.PlaywrightStarterException;
+import com.hzj.playwright.provider.entity.BrowserLaunchMode;
+import com.hzj.playwright.provider.entity.CdpConfig;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
 import com.microsoft.playwright.Browser;
@@ -30,7 +32,8 @@ class DefaultBrowserManagerCdpTest {
 
     private static PlaywrightStaticConfig cdpConfig() {
         return PlaywrightStaticConfig.builder()
-                .cdpEndpoint("http://127.0.0.1:9222")
+                .launchMode(BrowserLaunchMode.CDP)
+                .cdp(CdpConfig.builder().endpoint("http://127.0.0.1:9222").build())
                 .build();
     }
 
