@@ -183,8 +183,8 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 采集单页搜索结果，按任务选项选址与处理失败。
      *
-     * <p>选项里的 {@code cdpEndpoint} 决定这次接管哪台客户机的浏览器，
-     * 为空则回落到启动期静态配置。</p>
+     * <p>选项里的 {@code cdp.endpoint} 决定这次接管哪台客户机的浏览器，
+     * 为空时会在建连前报错（{@code launchMode=CDP} 下它是必填的）。</p>
      *
      * @param keyword     关键词
      * @param pageNo      页码，从 1 开始

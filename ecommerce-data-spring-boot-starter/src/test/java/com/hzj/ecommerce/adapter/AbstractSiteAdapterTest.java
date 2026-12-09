@@ -48,7 +48,7 @@ class AbstractSiteAdapterTest {
     }
 
     private static PlaywrightTaskOptions at(String endpoint) {
-        return PlaywrightTaskOptions.builder().cdpEndpoint(endpoint).build();
+        return PlaywrightTaskOptions.cdp(endpoint);
     }
 
     /**

@@ -2,14 +2,13 @@ package com.hzj.playwright.core.entity;
 
 import com.hzj.playwright.core.enums.FailureStrategy;
 import com.hzj.playwright.core.notifier.TaskNotifier;
+import com.hzj.playwright.provider.entity.CdpConfig;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.Duration;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -25,9 +24,10 @@ import java.util.Objects;
  * <ul>
  *     <li>失败处理：{@code notifier} / {@code failureStrategy} / {@code maxRetries} /
  *         {@code retryInterval} / {@code humanWaitMillis}；</li>
- *     <li>连接选址：{@code cdpEndpoint} / {@code cdpTimeout} / {@code cdpHeaders}。
- *         填了 {@code cdpEndpoint} 就走 CDP 接管该端点，为空则回落到启动期静态配置；
- *         <b>连接本身按端点复用，不随任务创建和销毁</b>——同一端点第二次调用直接命中已有连接。</li>
+ *     <li>连接选址：{@code cdp}，复用 provider 层的 {@link CdpConfig}，
+ *         端点 / 超时 / 附加请求头都在里面。<b>是否使用它由
+ *         {@code PlaywrightStaticConfig.launchMode} 决定</b>：CDP 模式下必须提供，
+ *         LAUNCH 模式下提供了会被拒绝；<b>连接本身按端点复用，不随任务创建和销毁</b>。</li>
  * </ul>
  *
  * <p>{@code humanWaitMillis} —— 出现验证码 / 滑块时原地等待人工处理的时长；
@@ -47,11 +47,6 @@ public class PlaywrightTaskOptions {
      * 默认重试等待时长：5 秒。
      */
     public static final long DEFAULT_RETRY_INTERVAL_MILLIS = 5000L;
-
-    /**
-     * 默认 CDP 连接超时：30 秒。
-     */
-    public static final double DEFAULT_CDP_TIMEOUT_MILLIS = 30000;
 
     /**
      * 失败处理策略，默认中断。
@@ -88,27 +83,15 @@ public class PlaywrightTaskOptions {
     private long humanWaitMillis = 0L;
 
     /**
-     * 本次任务要接管的 CDP 调试地址，例如 {@code http://10.1.2.3:19223}。
+     * 本次任务要接管的 CDP 配置，为空表示不接管。
      *
-     * <p>非空即走 CDP 接管，覆盖启动期静态配置里的 {@code cdp.endpoint}；
-     * 为空则回落到静态配置。这个值是<b>任务级</b>的，同一进程可以按请求连接不同客户机。
-     * 连接对象按此地址复用，不会因为任务结束而断开。</p>
-     */
-    private String cdpEndpoint;
-
-    /**
-     * CDP 连接超时（毫秒）；小于等于 0 时使用默认 30 秒。
+     * <p>只有在 {@code launchMode=CDP} 时才允许非空：此时它是必填项，缺了会在建连前
+     * 直接报错，不会退化成「在本机悄悄开一个无头浏览器」。
+     * {@code launchMode=LAUNCH} 时传了会抛异常，避免端点被静默忽略。</p>
      *
-     * <p>跨公网隧道下握手明显慢于本机，超时给太短会误判成「客户没开浏览器」。</p>
+     * <p>同一个端点在整个进程内复用一条连接，所以这里传不同地址就能按请求接管不同客户机。</p>
      */
-    @Builder.Default
-    private double cdpTimeout = DEFAULT_CDP_TIMEOUT_MILLIS;
-
-    /**
-     * 连接 CDP 端点时附加的 HTTP 头，用于需要鉴权的远程调试代理；为空表示不附加。
-     */
-    @Builder.Default
-    private Map<String, String> cdpHeaders = new LinkedHashMap<>();
+    private CdpConfig cdp;
 
     /**
      * 默认选项：中断、不重试、不通知。
@@ -117,6 +100,28 @@ public class PlaywrightTaskOptions {
      */
     public static PlaywrightTaskOptions defaults() {
         return PlaywrightTaskOptions.builder().build();
+    }
+
+    /**
+     * 接管指定 CDP 配置，失败即中止。
+     *
+     * <p>要求应用的 {@code launchMode=CDP}，否则执行时会被拒绝。</p>
+     *
+     * @param cdp CDP 配置，可为空（为空等价于没指定端点）
+     * @return 任务选项
+     */
+    public static PlaywrightTaskOptions cdp(CdpConfig cdp) {
+        return PlaywrightTaskOptions.builder().cdp(cdp).build();
+    }
+
+    /**
+     * 只给端点接管浏览器，超时取默认 30 秒。
+     *
+     * @param endpoint 调试地址，例如 {@code http://10.1.2.3:19223}
+     * @return 任务选项
+     */
+    public static PlaywrightTaskOptions cdp(String endpoint) {
+        return cdp(CdpConfig.of(endpoint));
     }
 
     /**
@@ -222,30 +227,15 @@ public class PlaywrightTaskOptions {
     }
 
     /**
-     * 本次任务是否指定了要接管的 CDP 端点。
+     * 本次任务是否给出了可用的 CDP 端点。
      *
-     * @return true 表示走 CDP 接管，且以本次任务给出的地址为准
-     */
-    public boolean hasCdpEndpoint() {
-        return cdpEndpoint != null && !cdpEndpoint.isBlank();
-    }
-
-    /**
-     * 归一化后的 CDP 连接超时，非正数按默认 30 秒处理。
+     * <p>{@code cdp} 非空但端点为空时视为「没给」——这种情况由调用方报错，
+     * 不会默默退化成自行启动。</p>
      *
-     * @return 毫秒数
+     * @return true 表示 {@code cdp} 非空且端点非空白
      */
-    public double getCdpTimeout() {
-        return cdpTimeout > 0 ? cdpTimeout : DEFAULT_CDP_TIMEOUT_MILLIS;
-    }
-
-    /**
-     * 连接 CDP 端点时附加的请求头，为 null 时返回空集合。
-     *
-     * @return 请求头，不为 null
-     */
-    public Map<String, String> getCdpHeaders() {
-        return cdpHeaders == null ? new LinkedHashMap<>() : cdpHeaders;
+    public boolean hasCdp() {
+        return cdp != null && cdp.hasEndpoint();
     }
 
     /**

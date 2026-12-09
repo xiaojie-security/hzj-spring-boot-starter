@@ -70,25 +70,22 @@ class AbstractBrowserManagerTest {
     }
 
     @Test
-    void shouldRejectCdpModeWithoutEndpoint() {
+    void shouldNotRequireEndpointAtStartupInCdpMode() {
         PlaywrightStaticConfig config = PlaywrightStaticConfig.builder()
                 .launchMode(BrowserLaunchMode.CDP)
                 .build();
 
-        assertThatThrownBy(() -> AbstractBrowserManager.validate(config))
-                .isInstanceOf(PlaywrightStarterException.class)
-                .hasMessageContaining("cdp.endpoint");
+        assertThat(AbstractBrowserManager.isCdpMode(config)).isTrue();
+        // 端点已经下沉到任务级，启动期不再要求它存在；缺端点由 DefaultBrowserManager 在任务入口报错
+        assertThatCode(() -> AbstractBrowserManager.validate(config)).doesNotThrowAnyException();
     }
 
     @Test
-    void shouldAcceptLaunchModeWithIgnoredCdpEndpoint() {
-        PlaywrightStaticConfig config = PlaywrightStaticConfig.builder()
-                .launchMode(BrowserLaunchMode.LAUNCH)
-                .cdp(CdpConfig.builder().endpoint("http://127.0.0.1:9222").build())
-                .build();
-
-        assertThat(AbstractBrowserManager.isCdpMode(config)).isFalse();
-        assertThatCode(() -> AbstractBrowserManager.validate(config)).doesNotThrowAnyException();
+    void shouldRejectNullLaunchMode() {
+        assertThatThrownBy(() -> AbstractBrowserManager.validate(
+                PlaywrightStaticConfig.builder().launchMode(null).build()))
+                .isInstanceOf(PlaywrightStarterException.class)
+                .hasMessageContaining("launchMode");
     }
 
     @Test
@@ -96,20 +93,18 @@ class AbstractBrowserManagerTest {
         Playwright playwright = mock(Playwright.class, RETURNS_DEEP_STUBS);
         BrowserType chromium = playwright.chromium();
 
-        AbstractBrowserManager.connect(playwright, PlaywrightStaticConfig.builder()
-                .launchMode(BrowserLaunchMode.CDP)
-                .cdp(CdpConfig.builder().endpoint("  http://127.0.0.1:9222  ").build())
-                .build());
+        AbstractBrowserManager.connect(playwright,
+                CdpConfig.builder().endpoint("  http://127.0.0.1:9222  ").build());
 
         verify(chromium).connectOverCDP(eq("http://127.0.0.1:9222"), any());
     }
 
     @Test
-    void shouldRejectConnectWithoutCdpMode() {
+    void shouldRejectConnectWithoutEndpoint() {
         assertThatThrownBy(() -> AbstractBrowserManager.connect(
-                mock(Playwright.class), PlaywrightStaticConfig.builder().build()))
+                mock(Playwright.class), (CdpConfig) null))
                 .isInstanceOf(PlaywrightStarterException.class)
-                .hasMessageContaining("launchMode");
+                .hasMessageContaining("CDP 端点不能为空");
     }
 
     @Test
@@ -118,10 +113,8 @@ class AbstractBrowserManagerTest {
         java.util.Map<String, String> headers = java.util.Map.of("Authorization", "Bearer t");
         BrowserType chromium = playwright.chromium();
 
-        AbstractBrowserManager.connect(playwright, PlaywrightStaticConfig.builder()
-                .launchMode(BrowserLaunchMode.CDP)
-                .cdp(CdpConfig.builder().endpoint("http://127.0.0.1:9222").headers(headers).build())
-                .build());
+        AbstractBrowserManager.connect(playwright,
+                CdpConfig.builder().endpoint("http://127.0.0.1:9222").headers(headers).build());
 
         org.mockito.ArgumentCaptor<BrowserType.ConnectOverCDPOptions> captor =
                 org.mockito.ArgumentCaptor.forClass(BrowserType.ConnectOverCDPOptions.class);
@@ -129,18 +122,20 @@ class AbstractBrowserManagerTest {
         assertThat(captor.getValue().headers).isEqualTo(headers);
     }
 
+    /**
+     * 页面默认超时统一取 launch.timeout；CDP 模式不再有独立的静态超时字段。
+     */
     @Test
-    void shouldResolveTimeoutByMode() {
+    void shouldUseLaunchTimeoutAsPageTimeout() {
         PlaywrightStaticConfig cdp = PlaywrightStaticConfig.builder()
                 .launchMode(BrowserLaunchMode.CDP)
-                .cdp(CdpConfig.builder().timeout(1234).build())
                 .launch(LaunchConfig.builder().timeout(9999).build())
                 .build();
         PlaywrightStaticConfig launch = PlaywrightStaticConfig.builder()
                 .launch(LaunchConfig.builder().timeout(4567).build())
                 .build();
 
-        assertThat(cdp.resolveTimeout()).isEqualTo(1234);
+        assertThat(cdp.resolveTimeout()).isEqualTo(9999);
         assertThat(launch.resolveTimeout()).isEqualTo(4567);
         assertThat(new PlaywrightStaticConfig().getLaunchMode()).isEqualTo(BrowserLaunchMode.LAUNCH);
         assertThat(new PlaywrightStaticConfig().resolveLaunch()).isNotNull();
@@ -149,7 +144,6 @@ class AbstractBrowserManagerTest {
     private static PlaywrightStaticConfig cdpConfig() {
         return PlaywrightStaticConfig.builder()
                 .launchMode(BrowserLaunchMode.CDP)
-                .cdp(CdpConfig.builder().endpoint("http://127.0.0.1:9222").build())
                 .build();
     }
 }

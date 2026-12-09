@@ -1,6 +1,5 @@
 package com.hzj.playwright.core.client;
 
-import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.hzj.playwright.provider.entity.BrowserLaunchMode;
 import com.hzj.playwright.provider.entity.CdpConfig;
@@ -157,9 +156,13 @@ public abstract class AbstractBrowserManager implements BrowserManager {
     }
 
     /**
-     * 是否处于 CDP 接管模式，由 {@code launchMode} 显式决定。
+     * 是否走 CDP 接管，完全由 {@code launchMode} 决定。
      *
-     * @param config 启动期静态配置
+     * <p>不再有「任务端点覆盖静态模式」的旁路：模式只在启动期声明一次，
+     * 端点只从任务来。这样「这次接管的到底是不是 CDP」只有一个判断依据，
+     * 不会出现 LAUNCH 配置下传了端点却意外接管的情况。</p>
+     *
+     * @param config 启动期静态配置，可为空
      * @return true 表示接管外部浏览器而不是自行启动
      */
     public static boolean isCdpMode(PlaywrightStaticConfig config) {
@@ -167,21 +170,10 @@ public abstract class AbstractBrowserManager implements BrowserManager {
     }
 
     /**
-     * 是否走 CDP 接管，任务级端点优先于静态配置。
+     * 校验静态配置，不匹配时快速失败。
      *
-     * <p>只要本次任务给了 {@code cdpEndpoint}，即使静态配置是 LAUNCH 也按接管处理——
-     * 这正是「同一进程按请求连接不同客户机」的实现基础。</p>
-     *
-     * @param config           启动期静态配置，可为空
-     * @param overrideEndpoint 本次任务给出的端点，可为空
-     * @return true 表示本次任务走 CDP 接管
-     */
-    public static boolean isCdpMode(PlaywrightStaticConfig config, String overrideEndpoint) {
-        return hasText(overrideEndpoint) || isCdpMode(config);
-    }
-
-    /**
-     * 校验静态配置与所选启动模式是否匹配，不匹配时快速失败。
+     * <p>只校验启动期能判断的部分（launchMode 非空）；端点是否存在属于任务级参数，
+     * 由 {@code DefaultBrowserManager} 在每次任务开始前校验。</p>
      *
      * @param config 启动期静态配置
      */
@@ -192,67 +184,33 @@ public abstract class AbstractBrowserManager implements BrowserManager {
             throw new PlaywrightStarterException("Playwright 启动模式 launchMode 不能为空，可选值: LAUNCH / CDP");
         }
         if (mode == BrowserLaunchMode.CDP) {
-            CdpConfig cdp = source.resolveCdp();
-            if (!hasText(cdp.getEndpoint())) {
-                throw new PlaywrightStarterException("启动模式为 CDP，cdp.endpoint 不能为空");
-            }
             LaunchConfig launch = source.resolveLaunch();
             if (hasText(launch.getChannel()) || hasText(launch.getExecutablePath())) {
                 log.warn("validate 启动模式为 CDP，launch.channel / launch.executablePath 将被忽略");
-            }
-        } else {
-            CdpConfig cdp = source.resolveCdp();
-            if (hasText(cdp.getEndpoint())) {
-                log.warn("validate 启动模式为 LAUNCH，cdp.endpoint 将被忽略；如需接管浏览器请设置 launchMode=CDP");
             }
         }
     }
 
     /**
-     * 通过 CDP 接管用户已经打开的浏览器，只读取 {@link CdpConfig}。
+     * 通过 CDP 接管用户已经打开的浏览器。
      *
      * <p>与 {@link #launch} 二选一：接管模式下浏览器进程由用户控制，启动参数全部忽略，
      * 登录态也来自该浏览器本身而不是 storageStatePath。</p>
      *
      * @param playwright Playwright 实例
-     * @param config     启动期静态配置，launchMode 必须为 CDP 且 cdp.endpoint 非空
+     * @param cdp        CDP 配置，endpoint 必填
      * @return 已连接的 Browser
      */
-    protected static Browser connect(Playwright playwright, PlaywrightStaticConfig config) {
+    protected static Browser connect(Playwright playwright, CdpConfig cdp) {
         Objects.requireNonNull(playwright, "Playwright 实例不能为空");
-        PlaywrightStaticConfig source = config == null ? new PlaywrightStaticConfig() : config;
-        validate(source);
-        if (!isCdpMode(source)) {
-            throw new PlaywrightStarterException("启动模式不是 CDP，不能调用 connect()；请设置 launchMode=CDP");
-        }
-        CdpConfig cdp = source.resolveCdp();
-        return connect(playwright, cdp.getEndpoint(), cdp.getTimeout(), cdp.getHeaders());
-    }
-
-    /**
-     * 通过 CDP 接管指定端点。
-     *
-     * <p>与 {@link #connect(Playwright, PlaywrightStaticConfig)} 的区别：端点、超时、
-     * 附加请求头由调用方直接给出，因此不校验静态配置的 {@code launchMode}
-     * 与 {@code cdp.endpoint} —— 调用方已经明确知道这次要连哪台浏览器。</p>
-     *
-     * @param playwright Playwright 实例
-     * @param endpoint   调试地址，例如 {@code http://10.1.2.3:19223}
-     * @param timeout    连接超时（毫秒），非正数按 30 秒处理
-     * @param headers    附加 HTTP 头，可为空
-     * @return 已连接的 Browser
-     */
-    protected static Browser connect(Playwright playwright, String endpoint, double timeout,
-                                     Map<String, String> headers) {
-        Objects.requireNonNull(playwright, "Playwright 实例不能为空");
-        if (!hasText(endpoint)) {
+        if (cdp == null || !cdp.hasEndpoint()) {
             throw new PlaywrightStarterException("CDP 端点不能为空");
         }
-        String target = endpoint.trim();
-        double effectiveTimeout = timeout > 0 ? timeout : PlaywrightTaskOptions.DEFAULT_CDP_TIMEOUT_MILLIS;
+        String target = cdp.getEndpoint().trim();
         BrowserType.ConnectOverCDPOptions options = new BrowserType.ConnectOverCDPOptions()
-                .setTimeout(effectiveTimeout);
-        if (headers != null && !headers.isEmpty()) {
+                .setTimeout(cdp.getTimeout());
+        Map<String, String> headers = cdp.getHeaders();
+        if (!headers.isEmpty()) {
             options.setHeaders(headers);
         }
         log.info("connect 通过 CDP 接管浏览器: {}", target);
