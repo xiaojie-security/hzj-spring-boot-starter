@@ -4,6 +4,7 @@ import com.hzj.ecommerce.adapter.AbstractSiteAdapter;
 import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
 import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
 import com.hzj.ecommerce.domain.entity.ProductItem;
+import com.hzj.playwright.core.detector.entity.ChallengeHit;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
@@ -11,7 +12,6 @@ import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.detector.ChallengeDetector;
 import com.hzj.playwright.core.detector.ChallengeGuard;
 import com.hzj.playwright.core.detector.DetectorChains;
-import com.hzj.playwright.core.detector.entity.ChallengeHit;
 import com.hzj.playwright.core.detector.impl.CaptchaDetector;
 import com.hzj.playwright.core.detector.impl.HumanVerificationDetector;
 import com.hzj.playwright.core.notifier.TaskNotifierSupport;
@@ -121,10 +121,10 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     private static final Pattern HREF_PATTERN = Pattern.compile("href=\"([^\"]+)\"");
 
     private final TaobaoSelectors selectors;
-    private final ChallengeDetector challengeDetector;
+    private final List<ChallengeDetector> challengeDetectors;
 
     /**
-     * 使用默认选择器与默认检测器开关。
+     * 使用默认选择器与默认检测器列表。
      *
      * @param playwrightService 通用采集服务
      */
@@ -133,32 +133,36 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     }
 
     /**
-     * 自定义选择器与检测器链。
+     * 自定义选择器与单个检测器。
      *
      * @param playwrightService 通用采集服务
      * @param selectors         站点选择器，为空时用 {@link TaobaoSelectors#defaults()}
-     * @param challengeDetector 检测器或检测器链，为空时按选择器里的特征构建
+     * @param challengeDetector 检测器，为空时按选择器里的特征构建
      */
     public TaobaoSiteAdapter(PlaywrightService playwrightService,
                              TaobaoSelectors selectors,
                              ChallengeDetector challengeDetector) {
-        this(playwrightService, selectors, challengeDetector, null);
+        this(playwrightService, selectors,
+                challengeDetector == null ? null : List.of(challengeDetector), null);
     }
 
     /**
-     * 完整构造器：额外接收检测器开关，与 Starter 的全局配置保持同一套语义。
+     * 完整构造器：显式传入检测器列表与开关。
+     *
+     * <p>列表顺序即执行顺序；为空时按 {@link TaobaoSelectors} 里的站点特征构建
+     * （人机校验 + 验证码），开关来自 Starter 的静态配置。</p>
      *
      * @param detectorConfig 检测器开关，为空时按全开处理
      */
     public TaobaoSiteAdapter(PlaywrightService playwrightService,
                              TaobaoSelectors selectors,
-                             ChallengeDetector challengeDetector,
+                             List<ChallengeDetector> challengeDetectors,
                              DetectorConfig detectorConfig) {
         super(playwrightService);
         this.selectors = selectors == null ? TaobaoSelectors.defaults() : selectors;
-        this.challengeDetector = challengeDetector == null
-                ? buildDetector(this.selectors, detectorConfig)
-                : challengeDetector;
+        this.challengeDetectors = (challengeDetectors == null || challengeDetectors.isEmpty())
+                ? buildDetectors(this.selectors, detectorConfig)
+                : List.copyOf(challengeDetectors);
     }
 
     @Override
@@ -513,6 +517,25 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     // ------------------------------------------------------------------
 
     /**
+     * 按顺序跑一遍站点自己的检测器，命中即返回。
+     *
+     * <p>没有管理器参与：列表是构造时定下来的，顺序就是调用顺序。要多加一种校验形态，
+     * 往列表里加一个实现即可，不需要注册 Bean，也不需要容器配合。</p>
+     *
+     * @param page 页面
+     * @return 首个命中；全部未命中返回 {@code null}
+     */
+    private ChallengeHit detectChallenge(PlaywrightPage page) {
+        for (ChallengeDetector detector : challengeDetectors) {
+            ChallengeHit hit = ChallengeGuard.detect(page.raw(), detector);
+            if (hit != null) {
+                return hit;
+            }
+        }
+        return null;
+    }
+
+    /**
      * 人机校验前置断言：先判登录失效，再跑检测器链。
      *
      * @param page 页面
@@ -534,7 +557,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                     "淘宝登录态失效或未登录，请人工完成登录并更新 storageState，当前地址: "
                             + safeUrl(url));
         }
-        ChallengeHit hit = ChallengeGuard.detect(page.raw(), challengeDetector);
+        ChallengeHit hit = detectChallenge(page);
         if (hit != null) {
             handleHumanChallenge(page, hit, taskOptions);
         }
@@ -560,7 +583,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                 hit.type().label(), hit.describe(), waitMillis / 1000, safeUrl(page.url()));
         notifyHumanNeeded(page, hit, waitMillis, options);
         try {
-            ChallengeGuard.await(page.raw(), challengeDetector, waitMillis, HUMAN_POLL_MILLIS);
+            ChallengeGuard.await(page.raw(), challengeDetectors, waitMillis, HUMAN_POLL_MILLIS);
         } catch (HumanChallengeException e) {
             notifyHumanTimeout(page, e, waitMillis, options);
             throw e;
@@ -631,7 +654,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
         if (waitItemsOnce(page)) {
             return page.extract(selectors.getItemSelector());
         }
-        ChallengeHit hit = ChallengeGuard.detect(page.raw(), challengeDetector);
+        ChallengeHit hit = detectChallenge(page);
         if (hit != null) {
             handleHumanChallenge(page, hit, options);
             // 人工解决后淘宝会重定向到原本要打开的搜索页，重新等一次列表
@@ -932,17 +955,16 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     }
 
     /**
-     * 按淘宝选择器里的校验特征组装检测链。
+     * 按淘宝选择器里的校验特征组装检测器列表。
      *
-     * <p>只把「带站点特征的人机校验检测器」作为外部实现交给
-     * {@link DetectorChains}，验证码兜底仍由内置实现提供；两者是否生效统一受
-     * {@link DetectorConfig} 的开关控制，与全局配置保持同一套语义——
-     * 因此站点层不重复实现「开不开检测」的判断。</p>
+     * <p>站点自己提供人机校验与验证码两个实现，交给 {@link DetectorChains} 按开关合并；
+     * 返回值就是普通的 {@code List}，没有管理器、没有容器收集，执行由
+     * {@link #detectChallenge} 与 {@link ChallengeGuard#await} 直接遍历。</p>
      *
      * <p>顺序由检测器自身的 {@code order()} 决定：人机校验（10）优先，淘宝绝大多数拦截
      * 是滑块 / punish 页；验证码（20）作为兜底，避免图形验证码页漏判成「选择器失效」。</p>
      */
-    private static ChallengeDetector buildDetector(TaobaoSelectors selectors, DetectorConfig config) {
+    private static List<ChallengeDetector> buildDetectors(TaobaoSelectors selectors, DetectorConfig config) {
         ChallengeDetector siteHumanVerification = HumanVerificationDetector.builder()
                 .selectors(selectors.getHumanVerificationSelectors())
                 .urlPatterns(selectors.getCaptchaUrlPatterns())

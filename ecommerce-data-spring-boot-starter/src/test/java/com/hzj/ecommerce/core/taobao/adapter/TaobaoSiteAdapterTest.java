@@ -44,6 +44,16 @@ class TaobaoSiteAdapterTest {
         return new TaobaoSiteAdapter(mock(PlaywrightService.class), selectors, null);
     }
 
+    /**
+     * Mock 检测器：{@code enabled()} 在 Mockito 里默认 false，必须显式打开，
+     * 否则 {@code ChallengeGuard} 会按契约跳过它。
+     */
+    private ChallengeDetector mockDetector() {
+        ChallengeDetector detector = mock(ChallengeDetector.class);
+        when(detector.enabled()).thenReturn(true);
+        return detector;
+    }
+
     @Test
     void shouldMapStructuredDataAttributes() {
         Map<String, String> attrs = new LinkedHashMap<>();
@@ -258,7 +268,7 @@ class TaobaoSiteAdapterTest {
         Page raw = mock(Page.class);
         when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
         when(page.raw()).thenReturn(raw);
-        ChallengeDetector detector = mock(ChallengeDetector.class);
+        ChallengeDetector detector = mockDetector();
         when(detector.detect(raw)).thenReturn(ChallengeHit.of(
                 ChallengeType.HUMAN_VERIFICATION, "human-verification", "iframe-src:_____tmd_____", null));
         TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(mock(PlaywrightService.class), selectors, detector);
@@ -274,7 +284,7 @@ class TaobaoSiteAdapterTest {
         Page raw = mock(Page.class);
         when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
         when(page.raw()).thenReturn(raw);
-        ChallengeDetector detector = mock(ChallengeDetector.class);
+        ChallengeDetector detector = mockDetector();
         // 前两次命中（前置断言 + 等待首轮），第三轮起解除，模拟人工拖完滑块
         when(detector.detect(raw)).thenReturn(
                 ChallengeHit.of(ChallengeType.HUMAN_VERIFICATION, "human-verification",
@@ -314,7 +324,7 @@ class TaobaoSiteAdapterTest {
         when(page.url()).thenReturn("https://item.taobao.com/item.htm?id=123");
         when(page.title()).thenReturn("测试商品");
         when(page.raw()).thenReturn(raw);
-        ChallengeDetector detector = mock(ChallengeDetector.class);
+        ChallengeDetector detector = mockDetector();
         when(detector.detect(raw)).thenReturn(
                 ChallengeHit.of(ChallengeType.HUMAN_VERIFICATION, "human-verification",
                         "selector:#nc_1_wrapper", null),
@@ -343,7 +353,7 @@ class TaobaoSiteAdapterTest {
         when(page.url()).thenReturn("https://detail.tmall.com/item.htm?id=1080830820725");
         when(page.title()).thenReturn("页面标题兜底");
         when(page.raw()).thenReturn(mock(Page.class));
-        ChallengeDetector detector = mock(ChallengeDetector.class);
+        ChallengeDetector detector = mockDetector();
 
         // 按选择器返回新版详情页节点：标题走 title 属性，价格/店铺走 innerText，主图走 src
         when(page.extract(anyString())).thenAnswer(invocation -> {
