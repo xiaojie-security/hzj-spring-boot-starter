@@ -171,6 +171,10 @@ public class TaobaoController {
      * <p>命中人机校验时详情会被跳过并标 {@code detailError=challenge:...}，
      * 列表数据照常返回；人工解开后用 {@code /taobao/detail} 按 itemId 补即可。</p>
      *
+     * <p>传 {@code exportPath=true} 可把结果导成 Excel：一行一个商品，
+     * 列表字段与详情字段分别带 {@code 列表-} / {@code 详情-} 前缀并排，
+     * 中间三列（{@code 详情-状态/错误/耗时}）用来说明详情段为什么是空的。</p>
+     *
      * @param request 组合采集请求体，{@code keyword} 必填
      * @return 采集结果、断点信息与每条列表项及其详情
      */
@@ -227,6 +231,11 @@ public class TaobaoController {
         body.put("errorMessage", result.getErrorMessage());
         body.put("pages", result.getPages());
         body.put("items", result.getItems());
+
+        if (request.isExportPath()) {
+            exportTo(ProductExports.withDetailsOf(keyword, result.getItems()),
+                    request.getExportDir(), body);
+        }
         return body;
     }
 

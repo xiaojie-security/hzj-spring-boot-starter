@@ -105,4 +105,20 @@ public class PagesDetailRequest {
      * 本次任务要接管的 CDP 端点，例如 {@code http://127.0.0.1:9222}；为空表示不接管。
      */
     private String cdpEndpoint;
+
+    /**
+     * 是否把「列表 + 详情」导出成 Excel，默认 false。
+     *
+     * <p>开启后响应体里多出 {@code exportFile} / {@code exportRows}，
+     * 采集结果本身照常返回——导出失败不会让一次成功的采集变成失败响应。</p>
+     */
+    private boolean exportPath;
+
+    /**
+     * 导出目录或文件路径，为空时写到桌面。
+     *
+     * <p>传目录时由 {@code ExportManager} 自动拼上「表名.xlsx」，
+     * 表名形如 {@code 商品+详情-机械键盘}。</p>
+     */
+    private String exportDir;
 }

@@ -3,6 +3,7 @@ package com.hzj.ecommerce.export;
 import com.hzj.ecommerce.domain.entity.ProductDetail;
 import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.ecommerce.domain.entity.ProductPage;
+import com.hzj.ecommerce.domain.entity.ProductWithDetail;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -11,6 +12,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +59,49 @@ public final class ProductExports {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
 
     private static final String LIST_SEPARATOR = " | ";
+
+    /**
+     * 列表字段的前缀，用于在宽表里标明这一列来自搜索结果卡片。
+     */
+    private static final String LIST_PREFIX = "列表-";
+
+    /**
+     * 详情字段的前缀，用于在宽表里标明这一列来自详情页。
+     */
+    private static final String DETAIL_PREFIX = "详情-";
+
+    /**
+     * 详情采集成功。
+     */
+    public static final String DETAIL_STATUS_OK = "成功";
+
+    /**
+     * 本次没采详情（额度用完 / 该条没有详情地址），详情列整段为空。
+     */
+    public static final String DETAIL_STATUS_SKIPPED = "未采集";
+
+    /**
+     * 尝试采过但失败，失败原因在「详情-错误」列。
+     */
+    public static final String DETAIL_STATUS_FAILED = "失败";
+
+    /**
+     * 详情采集的元信息列，放在列表段与详情段之间。
+     *
+     * <p>位置是刻意选的：读到这一列就能判断右边那 30 多列为什么是空的，
+     * 不用回头翻日志。命名也带前缀，保证「所有详情相关列都在详情段」这条规则不破例。</p>
+     */
+    private static final List<String> DETAIL_STATUS_COLUMNS = List.of(
+            DETAIL_PREFIX + "状态", DETAIL_PREFIX + "错误", DETAIL_PREFIX + "耗时");
+
+    /**
+     * 组合采集的列：{@code 列表-*} + 详情状态三列 + {@code 详情-*}。
+     *
+     * <p>由 {@link #ITEM_COLUMNS} 与 {@link #DETAIL_COLUMNS} 程序化拼出来，而不是再手写
+     * 一份 50 多列的清单 —— 后者一旦漏改，列名与取值就会错位，而错位的表格看起来是"有数据"的，
+     * 比缺列更难发现。</p>
+     */
+    private static final List<String> WITH_DETAIL_COLUMNS = buildWithDetailColumns();
 
     private ProductExports() {
     }
@@ -144,6 +189,70 @@ public final class ProductExports {
     }
 
     /**
+     * 组合采集结果导出：一行一个商品，列表段与详情段并排。
+     *
+     * <h2>列名带前缀，不做字段合并</h2>
+     * <p>列表与详情有 9 个同义字段（价格、原价、销量、店铺、品牌、类目、发货地、标签、链接）。
+     * 这里<b>按前缀分列、不合并</b>：列表的「到手价」是搜索卡片上的活动价，
+     * 详情的是点进去后的 SKU 起始价，两者本来就可能不同。合并成一个「到手价」等于
+     * 在导出层替调用方选值，谁优先都说不清，事后也无法回溯 —— 保留两列，
+     * 差异本身就是信息。</p>
+     *
+     * <h2>行数恒等于采集条数</h2>
+     * <p>详情没采到（额度用完、无地址）或采失败的行也照常输出，详情段整段为空，
+     * 「详情-状态」标明属于哪种情况。这样导出的行数与 {@code ProductWithDetail}
+     * 列表严格对齐，统计"采了多少条"不会因为筛选而失准。</p>
+     *
+     * @param rows 组合结果，可为 null
+     * @return 二维表，表名固定为「商品列表+详情」
+     */
+    public static ExportTable withDetails(Collection<ProductWithDetail> rows) {
+        return withDetails("商品列表+详情", rows);
+    }
+
+    /**
+     * 组合采集结果导出，自定义表名。
+     *
+     * @param name 表名（也是默认文件名与 sheet 名，Excel 限 31 字符）
+     * @param rows 组合结果，可为 null
+     * @return 二维表
+     */
+    public static ExportTable withDetails(String name, Collection<ProductWithDetail> rows) {
+        List<List<Object>> values = new ArrayList<>();
+        if (rows != null) {
+            for (ProductWithDetail row : rows) {
+                if (row != null) {
+                    values.add(checkWidth(withDetailRow(row), WITH_DETAIL_COLUMNS));
+                }
+            }
+        }
+        return ExportTable.of(name, WITH_DETAIL_COLUMNS, values);
+    }
+
+    /**
+     * 组合采集结果导出，表名带上关键词。
+     *
+     * <p>存在的理由很实际：{@link ExportManager} 同名文件是<b>覆盖</b>的，
+     * 连着导两个关键词时，不带关键词的表名会让前一次结果悄悄消失。</p>
+     *
+     * @param keyword 搜索关键词，可为空
+     * @param rows    组合结果，可为 null
+     * @return 二维表
+     */
+    public static ExportTable withDetailsOf(String keyword, Collection<ProductWithDetail> rows) {
+        return withDetails(withDetailName(keyword), rows);
+    }
+
+    /**
+     * 组合采集可用的列名，便于前端做"自定义列"。
+     *
+     * @return 不可变列名列表
+     */
+    public static List<String> withDetailColumns() {
+        return WITH_DETAIL_COLUMNS;
+    }
+
+    /**
      * 列表项可用的列名，便于前端做"自定义列"。
      *
      * @return 不可变列名列表
@@ -159,6 +268,75 @@ public final class ProductExports {
      */
     public static List<String> detailColumns() {
         return DETAIL_COLUMNS;
+    }
+
+    /**
+     * 拼出组合采集的列名：{@code 列表-*} → 详情状态三列 → {@code 详情-*}。
+     *
+     * @return 不可变列名列表
+     */
+    private static List<String> buildWithDetailColumns() {
+        List<String> columns = new ArrayList<>(
+                ITEM_COLUMNS.size() + DETAIL_STATUS_COLUMNS.size() + DETAIL_COLUMNS.size());
+        for (String column : ITEM_COLUMNS) {
+            columns.add(LIST_PREFIX + column);
+        }
+        columns.addAll(DETAIL_STATUS_COLUMNS);
+        for (String column : DETAIL_COLUMNS) {
+            columns.add(DETAIL_PREFIX + column);
+        }
+        return List.copyOf(columns);
+    }
+
+    /**
+     * 组合采集的一行：列表段 + 状态三列 + 详情段。
+     *
+     * <p>详情缺失时用等量的 null 占位，而不是把行截短 —— 截短会让后面的行整体左移，
+     * 导出的表格看起来仍然"有数据"，但每一列都对不上。</p>
+     */
+    private static List<Object> withDetailRow(ProductWithDetail row) {
+        List<Object> values = new ArrayList<>(WITH_DETAIL_COLUMNS.size());
+        ProductItem item = row.getItem();
+        values.addAll(item == null ? nulls(ITEM_COLUMNS.size()) : itemRow(item));
+
+        ProductDetail detail = row.getDetail();
+        values.add(detailStatus(row));
+        values.add(blankToNull(row.getDetailError()));
+        values.add(row.getDetailCostMillis());
+        values.addAll(detail == null ? nulls(DETAIL_COLUMNS.size()) : detailRow(detail));
+        return values;
+    }
+
+    /**
+     * 详情状态：成功 / 失败 / 未采集。
+     */
+    private static String detailStatus(ProductWithDetail row) {
+        if (row.hasDetail()) {
+            return DETAIL_STATUS_OK;
+        }
+        return row.detailFailed() ? DETAIL_STATUS_FAILED : DETAIL_STATUS_SKIPPED;
+    }
+
+    /**
+     * 指定长度的全 null 列表，用于整段缺失的占位。
+     */
+    private static List<Object> nulls(int size) {
+        return Collections.nCopies(size, null);
+    }
+
+    /**
+     * 校验取值个数与列数一致，防止有人只改了列定义却忘了改 row 构造。
+     *
+     * <p>错了就直接抛：列错位的表格比导出失败的危害大得多 —— 前者会被当成"数据就是这样"用下去。</p>
+     *
+     * @throws IllegalStateException 列数与取值数不一致
+     */
+    private static List<Object> checkWidth(List<Object> values, List<String> columns) {
+        if (values.size() != columns.size()) {
+            throw new IllegalStateException("导出列与取值数量不一致: 列 " + columns.size()
+                    + " 个, 取值 " + values.size() + " 个");
+        }
+        return values;
     }
 
     private static List<Object> itemRow(ProductItem item) {
@@ -329,6 +507,19 @@ public final class ProductExports {
         String trimmed = keyword.trim();
         String safe = trimmed.length() > 20 ? trimmed.substring(0, 20) : trimmed;
         return "商品列表-" + safe + suffix;
+    }
+
+    /**
+     * 组合采集的表名：{@code 商品+详情-关键词}，关键词超过 20 字截断，
+     * 避免「商品+详情-」的前缀加上去之后超过 Excel sheet 名 31 字符的限制。
+     */
+    private static String withDetailName(String keyword) {
+        if (keyword == null || keyword.isBlank()) {
+            return "商品列表+详情";
+        }
+        String trimmed = keyword.trim();
+        String safe = trimmed.length() > 20 ? trimmed.substring(0, 20) : trimmed;
+        return "商品+详情-" + safe;
     }
 
     /**
