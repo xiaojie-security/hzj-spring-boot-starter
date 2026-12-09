@@ -67,6 +67,31 @@ class TaobaoDetailScriptsTest {
         assertThat(TaobaoDetailScripts.OPEN_REVIEW_TAB).contains("querySelector");
     }
 
+    /**
+     * 评价正文脚本的四个锚点，少一个就采不到数据：
+     *
+     * <ul>
+     *     <li>{@code ShowButton--}：详情页只渲染 2 条预览，不点它就没有完整列表；</li>
+     *     <li>{@code Comment--}：单条评价的类名。写成 {@code Comment--item} 会一条都匹配不上
+     *         （实测 0 条，而页面上明明有 20 条）；</li>
+     *     <li>{@code comments--}：浮层容器，且必须按 overflow 选可滚的那个，否则滚的是预览容器；</li>
+     *     <li>{@code meta--}：日期在这里，旧脚本找的是 {@code date--}，取不到日期。</li>
+     * </ul>
+     */
+    @Test
+    void reviewsScriptShouldKeepTheSelectorsThatActuallyWork() {
+        assertThat(TaobaoDetailScripts.EXTRACT_REVIEWS)
+                .contains("ShowButton--")
+                .contains("[class*=Comment--]")
+                .contains("comments--")
+                .contains("meta--")
+                .contains("已购");
+        // 返回值变成 {opened,total,reviews}，Java 侧靠这两个字段解释「为什么是 0 条」
+        assertThat(TaobaoDetailScripts.EXTRACT_REVIEWS)
+                .contains("opened")
+                .contains("reviews");
+    }
+
     private static void assertIsFunction(String script) {
         assertThat(script).as("脚本必须是函数表达式，page.evaluate 才能直接执行")
                 .matches("(?s)^(async\\s*)?\\(.*");

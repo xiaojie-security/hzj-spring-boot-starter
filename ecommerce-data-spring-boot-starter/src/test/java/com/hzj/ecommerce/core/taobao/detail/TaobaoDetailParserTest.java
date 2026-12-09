@@ -332,6 +332,47 @@ class TaobaoDetailParserTest {
     }
 
     @Test
+    @DisplayName("评价载荷：新脚本带 opened/total，老脚本只有数组，两种都要能读")
+    void shouldParseReviewPayloadInBothShapes() {
+        String payload = "{\"opened\":\"show-button\",\"total\":81,\"reviews\":["
+                + "{\"nick\":\"宝**橙\",\"date\":\"2026年11月22日\",\"content\":\"续航耐用\","
+                + "\"spec\":\"白沙银 / 12GB+512GB\"}]}";
+
+        TaobaoDetailParser.ReviewPayload parsed = TaobaoDetailParser.parseReviewPayload(payload);
+        assertThat(parsed.opened()).isEqualTo("show-button");
+        // total 是截断前的命中数，用来判断「是没展开还是只有这么多」
+        assertThat(parsed.total()).isEqualTo(81);
+        assertThat(parsed.reviews()).singleElement()
+                .satisfies(review -> {
+                    assertThat(review.getNick()).isEqualTo("宝**橙");
+                    assertThat(review.getDate()).isEqualTo("2026年11月22日");
+                    assertThat(review.getSpec()).isEqualTo("白沙银 / 12GB+512GB");
+                });
+
+        // 老格式（纯数组）仍要兼容，否则回滚脚本就得同步改 Java
+        TaobaoDetailParser.ReviewPayload legacy =
+                TaobaoDetailParser.parseReviewPayload("[{\"content\":\"好用\"}]");
+        assertThat(legacy.opened()).isNull();
+        assertThat(legacy.total()).isEqualTo(1);
+        assertThat(legacy.reviews()).hasSize(1);
+
+        TaobaoDetailParser.ReviewPayload empty = TaobaoDetailParser.parseReviewPayload("null");
+        assertThat(empty.total()).isZero();
+        assertThat(empty.reviews()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("评价载荷：reviews 为空时不把 total 当成条数")
+    void payloadShouldNotReportPhantomReviews() {
+        TaobaoDetailParser.ReviewPayload parsed =
+                TaobaoDetailParser.parseReviewPayload("{\"opened\":\"no-button\",\"total\":0,\"reviews\":[]}");
+
+        assertThat(parsed.opened()).isEqualTo("no-button");
+        assertThat(parsed.total()).isZero();
+        assertThat(parsed.reviews()).isEmpty();
+    }
+
+    @Test
     @DisplayName("数量文案：万/w/亿 按量级还原，非法输入返回 null")
     void shouldParseCountUnits() {
         assertThat(TaobaoDetailParser.count("4000+")).isEqualTo(4000L);

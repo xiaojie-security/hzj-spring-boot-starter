@@ -151,32 +151,69 @@ public final class TaobaoDetailParser {
      * @return 评价列表，不为 null
      */
     public static List<TaobaoDetail.Review> parseReviews(String json) {
-        List<TaobaoDetail.Review> reviews = new ArrayList<>();
+        return parseReviewPayload(json).reviews();
+    }
+
+    /**
+     * 解析评价脚本的完整返回，除了评价本身还带上「展开动作」和「命中总数」。
+     *
+     * <p>脚本返回 {@code {opened, total, reviews:[...]}}。这两项是排障的关键：
+     * {@code opened} 说明「查看全部评价」到底点到了没有，{@code total} 说明滚动加载
+     * 一共看到多少条 —— 只有条数为 0 时，才分得清是「没展开」还是「页面改版」。</p>
+     *
+     * <p>为兼容只返回数组的老脚本，{@code array} 形态仍然接受，此时
+     * {@code opened} 为 null、{@code total} 取数组长度。</p>
+     *
+     * @param json JSON 字符串，可为空
+     * @return 解析结果，永不为 null
+     */
+    public static ReviewPayload parseReviewPayload(String json) {
         if (json == null || json.isBlank() || "null".equals(json)) {
-            return reviews;
+            return new ReviewPayload(null, 0, new ArrayList<>());
         }
         try {
-            JsonNode array = MAPPER.readTree(json);
-            if (!array.isArray()) {
-                return reviews;
+            JsonNode root = MAPPER.readTree(json);
+            JsonNode array = root;
+            String opened = null;
+            int total;
+            if (root.isObject()) {
+                opened = text(root, "opened");
+                array = root.path("reviews");
+                total = root.path("total").asInt(0);
+            } else {
+                total = array.isArray() ? array.size() : 0;
             }
-            for (JsonNode node : array) {
-                String content = text(node, "content");
-                if (content == null) {
-                    continue;
+            List<TaobaoDetail.Review> reviews = new ArrayList<>();
+            if (array.isArray()) {
+                for (JsonNode node : array) {
+                    String content = text(node, "content");
+                    if (content == null) {
+                        continue;
+                    }
+                    reviews.add(TaobaoDetail.Review.builder()
+                            .nick(text(node, "nick"))
+                            .date(text(node, "date"))
+                            .content(content)
+                            .spec(text(node, "spec"))
+                            .likes(text(node, "likes"))
+                            .build());
                 }
-                reviews.add(TaobaoDetail.Review.builder()
-                        .nick(text(node, "nick"))
-                        .date(text(node, "date"))
-                        .content(content)
-                        .spec(text(node, "spec"))
-                        .likes(text(node, "likes"))
-                        .build());
             }
+            return new ReviewPayload(opened, Math.max(total, reviews.size()), reviews);
         } catch (IOException e) {
             // 结构不符时按「没采到评价」处理，不影响核心字段
+            return new ReviewPayload(null, 0, new ArrayList<>());
         }
-        return reviews;
+    }
+
+    /**
+     * 评价脚本的解析结果。
+     *
+     * @param opened   展开动作，{@code already-open / show-button / text-button / no-button}
+     * @param total    滚动过程中命中的评价条数（未按 limit 截断前的数量）
+     * @param reviews  按 limit 截断后的评价列表
+     */
+    public record ReviewPayload(String opened, int total, List<TaobaoDetail.Review> reviews) {
     }
 
     /**

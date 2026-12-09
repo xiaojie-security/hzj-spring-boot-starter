@@ -6,7 +6,8 @@
   //
   // 与 open-params-tab 的区别：这里只点一次且允许点不到（默认页签就是用户评价时
   // 点击反而会把已经展开的区域收起，所以只在没找到评价列表节点时才点）。
-  const hasList = document.querySelector('[class*=Comments--] li, [class*=commentItem--]');
+  // 注意单条评价的类名是 Comment--<hash>，不是 commentItem--，两代结构都要认。
+  const hasList = document.querySelector('[class*=Comment--], [class*=commentItem--]');
   if (hasList) {
     return false;
   }
