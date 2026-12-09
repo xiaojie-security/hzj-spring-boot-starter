@@ -1,6 +1,5 @@
 package com.hzj.test.dto;
 
-import com.hzj.ecommerce.core.taobao.adapter.TaobaoDetailOptions;
 import lombok.Data;
 
 /**
@@ -12,9 +11,10 @@ import lombok.Data;
  * 而且每加一个开关都要改动接口签名。改用 JSON body 后这些问题一并消失，
  * 字段不传即取默认值（Jackson 只覆盖请求体里出现的字段）。</p>
  *
- * <p><b>默认值刻意保守</b>：只补前 {@value TaobaoDetailOptions#DEFAULT_MAX_PER_PAGE}
- * 条详情、不采图文详情。详情页单条实测 ≈9 秒，44 条/页就是 6 分钟以上，
- * 全量补采会把一次 HTTP 请求拖到几小时。</p>
+ * <p><b>默认值刻意保守</b>：列表里每一个商品都会补一份详情（一对一是这个接口的定义，
+ * 不再有「每页补 N 条」的额度），但三个扩展区域默认全关，只采详情页核心区。
+ * 单条核心区实测 ≈9 秒，44 条/页就是 6 分钟以上；打开图文详情会再多 6 秒/条，
+ * 全量补采能把一次 HTTP 请求拖到几小时。</p>
  */
 @Data
 public class PagesDetailRequest {
@@ -57,20 +57,28 @@ public class PagesDetailRequest {
     private boolean stopOnEmptyPage = true;
 
     /**
-     * 每页补采几条详情，{@code 0} 表示不限额，默认
-     * {@value TaobaoDetailOptions#DEFAULT_MAX_PER_PAGE}。
+     * 是否采集用户评价（总数 / 好评率 / 标签 / 正文），默认 false。
      */
-    private int maxDetailPerPage = TaobaoDetailOptions.DEFAULT_MAX_PER_PAGE;
+    private boolean fetchReviews = false;
 
     /**
-     * 整轮详情总量闸门，{@code 0} 表示不限额，默认 0。
-     */
-    private int maxDetailTotal = 0;
-
-    /**
-     * 是否采集图文详情（descImages），默认 false。
+     * 评价正文最多采几条，默认 20，小于等于 0 表示不限。
      *
-     * <p>开启后每条再多等一次描述区渲染（≈6 秒），批量场景慎用。</p>
+     * <p>只在 {@code fetchReviews=true} 时生效。评价是滚动加载的，不限条数会一直往下滚。</p>
+     */
+    private int reviewLimit = 20;
+
+    /**
+     * 是否采集参数信息页签，默认 false。
+     *
+     * <p>这块数据不在首屏 JSON 里，页签未展开时需要先点一次。</p>
+     */
+    private boolean fetchParams = false;
+
+    /**
+     * 是否采集图文详情长图，默认 false。
+     *
+     * <p>最贵的一项：单条多等 6 秒以上。</p>
      */
     private boolean fetchDescImages = false;
 

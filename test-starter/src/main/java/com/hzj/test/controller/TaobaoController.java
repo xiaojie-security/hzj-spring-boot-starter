@@ -3,13 +3,13 @@ package com.hzj.test.controller;
 import com.hzj.ecommerce.core.taobao.adapter.TaobaoDetailOptions;
 import com.hzj.ecommerce.core.taobao.adapter.TaobaoSiteAdapter;
 import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
-import com.hzj.ecommerce.domain.entity.ProductDetail;
-import com.hzj.ecommerce.domain.entity.ProductItem;
-import com.hzj.ecommerce.domain.entity.ProductWithDetail;
+import com.hzj.ecommerce.core.taobao.entity.TaobaoDetail;
+import com.hzj.ecommerce.core.taobao.entity.TaobaoItem;
+import com.hzj.ecommerce.core.taobao.entity.TaobaoItemWithDetail;
+import com.hzj.ecommerce.core.taobao.export.TaobaoExports;
 import com.hzj.ecommerce.export.ExportFormat;
 import com.hzj.ecommerce.export.ExportManager;
 import com.hzj.ecommerce.export.ExportTable;
-import com.hzj.ecommerce.export.ProductExports;
 import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
@@ -89,7 +89,7 @@ public class TaobaoController {
                          @RequestParam(value = "cdpEndpoint", required = false) String cdpEndpoint) {
         PlaywrightTaskOptions options = taskOptions(humanWaitSeconds, cdpEndpoint);
         try {
-            List<ProductItem> items = siteAdapter.search(keyword, pageNo, options);
+            List<TaobaoItem> items = siteAdapter.search(keyword, pageNo, options);
             log.info("淘宝搜索完成: keyword={}, pageNo={}, size={}", keyword, pageNo, items.size());
             return items;
         } catch (HumanChallengeException e) {
@@ -123,7 +123,7 @@ public class TaobaoController {
                 .stopOnEmptyPage(stopOnEmptyPage)
                 .taskOptions(taskOptions(humanWaitSeconds, cdpEndpoint))
                 .build();
-        PaginationResult<ProductItem> result = siteAdapter.searchPages(keyword, pageOptions);
+        PaginationResult<TaobaoItem> result = siteAdapter.searchPages(keyword, pageOptions);
         log.info("淘宝分页完成: keyword={}, {}~{}, completed={}, size={}, 断点={}",
                 keyword, result.getStartPage(), result.getEndPage(), result.isCompleted(),
                 result.getItems().size(), result.nextStartPage());
@@ -146,7 +146,7 @@ public class TaobaoController {
         body.put("items", result.getItems());
 
         if (exportPath) {
-            exportTo(ProductExports.items(result.getItems()), exportDir, body);
+            exportTo(TaobaoExports.items(result.getItems()), exportDir, body);
         }
 
         return body;
@@ -160,9 +160,13 @@ public class TaobaoController {
      * 塞进 query string 需要逐层编码，每加一个开关都得改接口签名。放进 body 后
      * 这些都是普通字符，未传的字段自动取 {@link PagesDetailRequest} 上的默认值。</p>
      *
-     * <p><b>默认只补前 10 条详情、且不采图文详情</b>：详情页每条实测 ≈9 秒，
-     * 44 条/页就是 6 分钟以上，全量补采会把一次 HTTP 请求拖到几小时。
-     * 要全量就传 {@code maxDetailPerPage=0}，要图文详情传 {@code fetchDescImages=true}（每条再 +6 秒）。</p>
+     * <p><b>默认只采详情页核心区</b>：标题、价格、店铺、规格、SKU、图集这些首屏就有的字段，
+     * 成本为零。评价 / 参数信息 / 图文详情属于三个扩展页签，各有开关、默认全关：
+     * {@code fetchReviews}（+2~4 秒）、{@code fetchParams}（+1~2 秒）、
+     * {@code fetchDescImages}（固定 +6 秒以上）。</p>
+     *
+     * <p><b>没有「每页补几条」的参数</b>：这个接口的语义就是「列表里每个商品配一份详情」，
+     * 一对一是定义不是参数。只想要前 N 条，拿到结果后自己截断。</p>
      *
      * <p>其余可调项：{@code detailRetries}（单条失败重试次数）、{@code detailIntervalMs}
      * （两条详情之间的间隔）、{@code stopOnChallenge} / {@code stopOnLoginRequired}
@@ -193,20 +197,21 @@ public class TaobaoController {
                 .taskOptions(taskOptions(request.getHumanWaitSeconds(), request.getCdpEndpoint()))
                 .build();
         TaobaoDetailOptions detailOptions = TaobaoDetailOptions.builder()
-                .maxPerPage(request.getMaxDetailPerPage())
-                .maxTotal(request.getMaxDetailTotal())
+                .fetchReviews(request.isFetchReviews())
+                .reviewLimit(request.getReviewLimit())
+                .fetchParams(request.isFetchParams())
                 .fetchDescImages(request.isFetchDescImages())
                 .detailRetries(request.getDetailRetries())
                 .stopOnChallenge(request.isStopOnChallenge())
                 .stopOnLoginRequired(request.isStopOnLoginRequired())
                 .intervalMillis(request.getDetailIntervalMs())
                 .build();
-        PaginationResult<ProductWithDetail> result =
+        PaginationResult<TaobaoItemWithDetail> result =
                 siteAdapter.searchPagesWithDetail(keyword, pageOptions, detailOptions);
-        long withDetail = result.getItems().stream().filter(ProductWithDetail::hasDetail).count();
-        long failed = result.getItems().stream().filter(ProductWithDetail::detailFailed).count();
-        long needHuman = result.getItems().stream().filter(ProductWithDetail::needsHuman).count();
-        long needLogin = result.getItems().stream().filter(ProductWithDetail::needsLogin).count();
+        long withDetail = result.getItems().stream().filter(TaobaoItemWithDetail::hasDetail).count();
+        long failed = result.getItems().stream().filter(TaobaoItemWithDetail::detailFailed).count();
+        long needHuman = result.getItems().stream().filter(TaobaoItemWithDetail::needsHuman).count();
+        long needLogin = result.getItems().stream().filter(TaobaoItemWithDetail::needsLogin).count();
         log.info("淘宝分页+详情完成: keyword={}, {}~{}, 列表 {} 条, 详情 {} 条, 失败 {} 条",
                 keyword, result.getStartPage(), result.getEndPage(),
                 result.getItems().size(), withDetail, failed);
@@ -226,14 +231,16 @@ public class TaobaoController {
         body.put("detailFailed", failed);
         body.put("detailNeedsHuman", needHuman);
         body.put("detailNeedsLogin", needLogin);
-        body.put("maxDetailPerPage", request.getMaxDetailPerPage());
+        body.put("fetchReviews", request.isFetchReviews());
+        body.put("fetchParams", request.isFetchParams());
+        body.put("fetchDescImages", request.isFetchDescImages());
         body.put("errorType", result.getErrorType());
         body.put("errorMessage", result.getErrorMessage());
         body.put("pages", result.getPages());
         body.put("items", result.getItems());
 
         if (request.isExportPath()) {
-            exportTo(ProductExports.withDetailsOf(keyword, result.getItems()),
+            exportTo(TaobaoExports.withDetailsOf(keyword, result.getItems()),
                     request.getExportDir(), body);
         }
         return body;
@@ -261,7 +268,7 @@ public class TaobaoController {
             log.warn("淘宝详情参数不合法: {}", e.getMessage());
             return invalidRequestBody(e.getMessage());
         }
-        ProductDetail item;
+        TaobaoDetail item;
         try {
             item = siteAdapter.detail(target,
                     taskOptions(request.getHumanWaitSeconds(), request.getCdpEndpoint()));
@@ -278,7 +285,7 @@ public class TaobaoController {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("ok", true);
         body.put("detail", item);
-        exportTo(ProductExports.detail(item), request.getExportDir(), body);
+        exportTo(TaobaoExports.detail(item), request.getExportDir(), body);
         return body;
     }
 
@@ -375,7 +382,7 @@ public class TaobaoController {
                 ? Path.of(System.getProperty("user.home"), "Desktop")
                 : Path.of(exportDir);
         try {
-            Path file = exportManager.write(table, ExportFormat.EXCEL, directory);
+            Path file = exportManager.write(table, ExportFormat.JSON, directory);
             log.info("导出完成: file={}, rows={}", file, table.rowCount());
             body.put("exportFile", file.toString());
             body.put("exportRows", table.rowCount());
