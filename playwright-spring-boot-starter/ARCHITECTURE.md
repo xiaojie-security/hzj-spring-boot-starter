@@ -402,8 +402,8 @@ ChallengeDetector siteCaptcha = CaptchaDetector.builder()
         .selectors(List.of("#J_CheckCode"))
         .build();
 
-// 只有列表，没有管理器；顺序即执行顺序
-List<ChallengeDetector> detectors = DetectorChains.build(null, List.of(siteHuman, siteCaptcha));
+// 只有列表，没有管理器、没有装配器；顺序即执行顺序
+List<ChallengeDetector> detectors = List.of(siteHuman, siteCaptcha);
 
 ChallengeHit hit = ChallengeGuard.detect(page.raw(), detectors.get(0));  // 单个：只要结果，不抛
 ChallengeGuard.assertNone(page.raw(), siteHuman);                        // 命中抛 HumanChallengeException
@@ -413,9 +413,9 @@ ChallengeGuard.await(page.raw(), detectors, 120_000, 2_000);             // 整�
 `PlaywrightPage` **不认识任何检测器**：它只负责导航、交互、采集、截图与 `storageState`，
 通过 `raw()` 交出原生 `Page`。检测的触发时机、等待时长、命中后的动作全部由业务层决定。
 
-`PlaywrightConfiguration` **不注册任何检测器 Bean**。内置的人机校验 / 验证码是否进入列表，
-只由 `DetectorChains.build(config, custom)` 里那次 `PlaywrightStaticConfig.detector` 判断决定
-（`enabled` / `humanVerification` / `captcha`）；关掉就一个都不加，列表为空即不检测。
+`PlaywrightConfiguration` **不注册任何检测器 Bean**，`PlaywrightStaticConfig` 里**也没有检测器开关**——
+启动期配置只回答「浏览器怎么起」（launch / cdp / 超时），不表达业务策略。要不要检测、检测哪几种，
+完全由调用方决定：传几个检测器就检测几种，传空列表就一个都不检测，`ChallengeGuard` 收到空集合直接返回。
 
 新增校验形态不需要改框架、也不依赖容器：
 
@@ -628,10 +628,9 @@ playwright-spring-boot-starter/
 │   │   │   └── impl/DefaultPlaywrightService.java
 │   │   ├── guard/                                   # 动作安全守卫
 │   │   │   └── ActionGuard.java / DefaultActionGuard.java
-│   │   ├── detector/                                # 人机校验检测器（调用方自己组装，无管理器）
+│   │   ├── detector/                                # 人机校验检测器（调用方自己组装，无管理器、无装配器）
 │   │   │   ├── ChallengeDetector.java               # 检测器接口
 │   │   │   ├── ChallengeGuard.java                  # 执行入口：detect / assertNone / await
-│   │   │   ├── DetectorChains.java                  # 列表装配：外部实现 + 内置实现按开关合并
 │   │   │   ├── ChallengeScanner.java                # 可见作用域扫描（主文档 + 可见子 frame）
 │   │   │   ├── entity/ChallengeHit.java             # 命中结果：类型 / 检测器 / 依据 / frame 地址
 │   │   │   ├── enums/ChallengeType.java

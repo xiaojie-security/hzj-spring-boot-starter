@@ -39,20 +39,13 @@ public class PlaywrightStaticConfig {
     private CdpConfig cdp = new CdpConfig();
 
     /**
-     * 人机校验检测器开关，启动阶段读取一次，决定内置检测器是否注入检测链。
-     */
-    @Builder.Default
-    private DetectorConfig detector = new DetectorConfig();
-
-    /**
      * 无参构造时显式补齐默认值；Lombok 的 {@code @Builder.Default}
-     * 不会作用于无参构造，避免拿到 launch / cdp / detector 为 null 的实例。
+     * 不会作用于无参构造，避免拿到 launch / cdp 为 null 的实例。
      */
     public PlaywrightStaticConfig() {
         this.launchMode = BrowserLaunchMode.LAUNCH;
         this.launch = new LaunchConfig();
         this.cdp = new CdpConfig();
-        this.detector = new DetectorConfig();
     }
 
     /**
@@ -81,12 +74,5 @@ public class PlaywrightStaticConfig {
      */
     public CdpConfig resolveCdp() {
         return cdp == null ? new CdpConfig() : cdp;
-    }
-
-    /**
-     * 安全读取检测器开关，为 null 时返回全开默认实例。
-     */
-    public DetectorConfig resolveDetector() {
-        return detector == null ? new DetectorConfig() : detector;
     }
 }
