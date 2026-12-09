@@ -3,7 +3,6 @@ package com.hzj.playwright.core.page;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.hzj.common.utils.ConfigStringLoader;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.LinkInfo;
 import com.hzj.playwright.core.entity.PageSnapshot;
@@ -12,6 +11,7 @@ import com.hzj.playwright.core.guard.ActionGuard;
 import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.WaitUntil;
+import com.hzj.playwright.utils.LoadJavaScriptUtils;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
@@ -45,11 +45,14 @@ public class PlaywrightPage implements AutoCloseable {
     /**
      * 从 classpath 加载内置采集脚本，仅在类初始化时读取一次。
      *
+     * <p>脚本本体在 {@code src/main/resources/script/*.js}，Java 侧只保留文件名，
+     * 便于单独查看 / 校验语法。</p>
+     *
      * @param name 脚本文件名（不含 .js 后缀）
      * @return 脚本内容
      */
     private static String loadScript(String name) {
-        return ConfigStringLoader.load("classpath:/script/" + name + ".js");
+        return LoadJavaScriptUtils.classpathScript("script/" + name + ".js");
     }
 
     /**
