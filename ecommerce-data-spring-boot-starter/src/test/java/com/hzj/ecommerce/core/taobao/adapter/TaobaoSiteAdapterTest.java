@@ -2,6 +2,7 @@ package com.hzj.ecommerce.core.taobao.adapter;
 
 import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
 import com.hzj.ecommerce.domain.entity.ProductItem;
+import com.hzj.playwright.core.detector.ChallengeDetector;
 import com.hzj.playwright.core.detector.entity.ChallengeHit;
 import com.hzj.playwright.core.detector.enums.ChallengeType;
 import com.hzj.playwright.core.entity.ExtractedElement;
@@ -10,6 +11,7 @@ import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
 import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.exception.PlaywrightStarterException;
+import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -23,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -252,11 +255,15 @@ class TaobaoSiteAdapterTest {
     @Test
     void shouldRaiseHumanChallengeWhenCaptchaDetected() {
         PlaywrightPage page = mock(PlaywrightPage.class);
+        Page raw = mock(Page.class);
         when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
-        when(page.detectChallenge(any())).thenReturn(ChallengeHit.of(
+        when(page.raw()).thenReturn(raw);
+        ChallengeDetector detector = mock(ChallengeDetector.class);
+        when(detector.detect(raw)).thenReturn(ChallengeHit.of(
                 ChallengeType.HUMAN_VERIFICATION, "human-verification", "iframe-src:_____tmd_____", null));
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(mock(PlaywrightService.class), selectors, detector);
 
-        assertThatThrownBy(() -> adapter().parseCurrentPage(page, 1))
+        assertThatThrownBy(() -> adapter.parseCurrentPage(page, 1))
                 .isInstanceOf(HumanChallengeException.class)
                 .hasMessageContaining("iframe-src:_____tmd_____");
     }
@@ -264,10 +271,18 @@ class TaobaoSiteAdapterTest {
     @Test
     void shouldWaitForHumanThenCollect() {
         PlaywrightPage page = mock(PlaywrightPage.class);
+        Page raw = mock(Page.class);
         when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
-        when(page.detectChallenge(any())).thenReturn(ChallengeHit.of(
-                ChallengeType.HUMAN_VERIFICATION, "human-verification", "iframe-src:_____tmd_____", null));
-        when(page.waitForHuman(any(), anyDouble(), anyDouble())).thenReturn(page);
+        when(page.raw()).thenReturn(raw);
+        ChallengeDetector detector = mock(ChallengeDetector.class);
+        // 前两次命中（前置断言 + 等待首轮），第三轮起解除，模拟人工拖完滑块
+        when(detector.detect(raw)).thenReturn(
+                ChallengeHit.of(ChallengeType.HUMAN_VERIFICATION, "human-verification",
+                        "iframe-src:_____tmd_____", null),
+                ChallengeHit.of(ChallengeType.HUMAN_VERIFICATION, "human-verification",
+                        "iframe-src:_____tmd_____", null),
+                null);
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(mock(PlaywrightService.class), selectors, detector);
         when(page.waitForSelector(anyString(), anyDouble())).thenReturn(page);
         when(page.extract(selectors.getItemSelector())).thenReturn(List.of(
                 ExtractedElement.builder()
@@ -282,11 +297,11 @@ class TaobaoSiteAdapterTest {
             notifications.add(record);
         });
 
-        List<ProductItem> items = adapter().parseCurrentPage(page, 1, options);
+        List<ProductItem> items = adapter.parseCurrentPage(page, 1, options);
 
         assertThat(items).hasSize(1);
         assertThat(items.get(0).getItemId()).isEqualTo("9");
-        verify(page).waitForHuman(any(), anyDouble(), anyDouble());
+        verify(raw, atLeast(1)).waitForTimeout(anyDouble());
         assertThat(notifications).isNotEmpty();
         assertThat(notifications.get(0).get("stage")).isEqualTo("captcha");
     }
@@ -295,24 +310,30 @@ class TaobaoSiteAdapterTest {
     void detailShouldHonorHumanWaitOptions() {
         PlaywrightService service = mock(PlaywrightService.class);
         PlaywrightPage page = mock(PlaywrightPage.class);
+        Page raw = mock(Page.class);
         when(page.url()).thenReturn("https://item.taobao.com/item.htm?id=123");
         when(page.title()).thenReturn("测试商品");
-        when(page.detectChallenge(any())).thenReturn(ChallengeHit.of(
-                ChallengeType.HUMAN_VERIFICATION, "human-verification", "selector:#nc_1_wrapper", null));
-        when(page.waitForHuman(any(), anyDouble(), anyDouble())).thenReturn(page);
+        when(page.raw()).thenReturn(raw);
+        ChallengeDetector detector = mock(ChallengeDetector.class);
+        when(detector.detect(raw)).thenReturn(
+                ChallengeHit.of(ChallengeType.HUMAN_VERIFICATION, "human-verification",
+                        "selector:#nc_1_wrapper", null),
+                ChallengeHit.of(ChallengeType.HUMAN_VERIFICATION, "human-verification",
+                        "selector:#nc_1_wrapper", null),
+                null);
         when(page.extract(anyString())).thenReturn(List.of());
         when(service.execute(any(PlaywrightTaskOptions.class), any())).thenAnswer(invocation -> {
             Function<PlaywrightPage, ProductItem> action = invocation.getArgument(1);
             return action.apply(page);
         });
 
-        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, null);
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, detector);
         PlaywrightTaskOptions options = PlaywrightTaskOptions.humanWait(5000, null);
         ProductItem item = adapter.detail("https://item.taobao.com/item.htm?id=123", options);
 
         assertThat(item).isNotNull();
         assertThat(item.getItemId()).isEqualTo("123");
-        verify(page).waitForHuman(any(), anyDouble(), anyDouble());
+        verify(raw, atLeast(1)).waitForTimeout(anyDouble());
     }
 
     @Test
@@ -321,7 +342,8 @@ class TaobaoSiteAdapterTest {
         PlaywrightPage page = mock(PlaywrightPage.class);
         when(page.url()).thenReturn("https://detail.tmall.com/item.htm?id=1080830820725");
         when(page.title()).thenReturn("页面标题兜底");
-        when(page.detectChallenge(any())).thenReturn(null);
+        when(page.raw()).thenReturn(mock(Page.class));
+        ChallengeDetector detector = mock(ChallengeDetector.class);
 
         // 按选择器返回新版详情页节点：标题走 title 属性，价格/店铺走 innerText，主图走 src
         when(page.extract(anyString())).thenAnswer(invocation -> {
@@ -351,7 +373,7 @@ class TaobaoSiteAdapterTest {
             return action.apply(page);
         });
 
-        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, null);
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, detector);
         ProductItem item = adapter.detail("https://item.taobao.com/item.htm?id=1080830820725");
 
         assertThat(item).isNotNull();

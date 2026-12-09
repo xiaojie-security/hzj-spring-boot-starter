@@ -9,6 +9,7 @@ import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.detector.ChallengeDetector;
+import com.hzj.playwright.core.detector.ChallengeGuard;
 import com.hzj.playwright.core.detector.DetectorChains;
 import com.hzj.playwright.core.detector.entity.ChallengeHit;
 import com.hzj.playwright.core.detector.impl.CaptchaDetector;
@@ -533,7 +534,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                     "淘宝登录态失效或未登录，请人工完成登录并更新 storageState，当前地址: "
                             + safeUrl(url));
         }
-        ChallengeHit hit = page.detectChallenge(challengeDetector);
+        ChallengeHit hit = ChallengeGuard.detect(page.raw(), challengeDetector);
         if (hit != null) {
             handleHumanChallenge(page, hit, taskOptions);
         }
@@ -559,7 +560,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                 hit.type().label(), hit.describe(), waitMillis / 1000, safeUrl(page.url()));
         notifyHumanNeeded(page, hit, waitMillis, options);
         try {
-            page.waitForHuman(challengeDetector, waitMillis, HUMAN_POLL_MILLIS);
+            ChallengeGuard.await(page.raw(), challengeDetector, waitMillis, HUMAN_POLL_MILLIS);
         } catch (HumanChallengeException e) {
             notifyHumanTimeout(page, e, waitMillis, options);
             throw e;
@@ -630,7 +631,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
         if (waitItemsOnce(page)) {
             return page.extract(selectors.getItemSelector());
         }
-        ChallengeHit hit = page.detectChallenge(challengeDetector);
+        ChallengeHit hit = ChallengeGuard.detect(page.raw(), challengeDetector);
         if (hit != null) {
             handleHumanChallenge(page, hit, options);
             // 人工解决后淘宝会重定向到原本要打开的搜索页，重新等一次列表
