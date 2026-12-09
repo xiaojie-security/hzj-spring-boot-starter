@@ -50,6 +50,29 @@ public class DetailRequest {
     private String cdpEndpoint;
 
     /**
+     * 是否采集用户评价（总数 / 好评率 / 标签 / 正文），默认 false。
+     *
+     * <p>评价区要滚动加载，单条约 +2~4 秒。这是验证三个扩展区域最方便的地方：
+     * 一条详情就能看出开关是否真的生效、代价多少。</p>
+     */
+    private boolean fetchReviews = false;
+
+    /**
+     * 评价正文最多采几条，小于等于 0 表示不限；只在 {@link #fetchReviews} 打开时生效。
+     */
+    private int reviewLimit = 20;
+
+    /**
+     * 是否采集「参数信息」页签，默认 false（约 +1~2 秒）。
+     */
+    private boolean fetchParams = false;
+
+    /**
+     * 是否采集图文详情长图，默认 false（固定 +6 秒以上）。
+     */
+    private boolean fetchDescImages = false;
+
+    /**
      * 是否把这条详情导出成 Excel。
      *
      * <p>开启后响应从「商品详情」变成「详情 + 导出结果」的包裹结构，

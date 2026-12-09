@@ -5,6 +5,10 @@ Content-Type: application/json
 {
   "url": "https://detail.tmall.com/item.htm?id=1095743129667&ns=1&abbucket=13&xxc=qcpx&mi_id=0000vflYkhsh3W5lZCHaxFS8OKho-Ak5hKKzB9epNF3KLHE&skuId=6316313179280&priceTId=2147834d17967973227093870e1ac8&utparam=%7B%22aplus_abtest%22%3A%22eb2197e0933bd722e294ab10df130189%22%7D&spm=a21n57.1.item.3",
   "cdpEndpoint": "http://127.0.0.1:9222",
+  "fetchReviews": false,
+  "reviewLimit": 20,
+  "fetchParams": false,
+  "fetchDescImages": false,
   "exportPath": true,
   "exportDir": "C:\\Users\\17607\\Main\\Projects"
 }

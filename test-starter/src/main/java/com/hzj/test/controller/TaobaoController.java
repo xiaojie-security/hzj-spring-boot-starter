@@ -256,6 +256,11 @@ public class TaobaoController {
      * {@code net::ERR_ABORTED}，完全看不出是丢参。搬进 body 后 {@code &} 只是普通字符，
      * 不存在编码陷阱，也不受代理 URL 长度限制。</p>
      *
+     * <p>默认只采核心区（标题、价格、店铺、规格、SKU、图集、视频，来自首屏内嵌 JSON）。
+     * 评价 / 参数信息 / 图文详情三个扩展页签各有开关、默认全关：
+     * {@code fetchReviews}（+2~4 秒，条数由 {@code reviewLimit} 控制）、
+     * {@code fetchParams}（+1~2 秒）、{@code fetchDescImages}（固定 +6 秒以上）。</p>
+     *
      * @param request 详情请求体，{@code url} 与 {@code itemId} 二选一
      * @return 未开启导出时直接返回商品详情；开启后返回详情与导出结果
      */
@@ -271,7 +276,13 @@ public class TaobaoController {
         TaobaoDetail item;
         try {
             item = siteAdapter.detail(target,
-                    taskOptions(request.getHumanWaitSeconds(), request.getCdpEndpoint()));
+                    taskOptions(request.getHumanWaitSeconds(), request.getCdpEndpoint()),
+                    TaobaoDetailOptions.builder()
+                            .fetchReviews(request.isFetchReviews())
+                            .reviewLimit(request.getReviewLimit())
+                            .fetchParams(request.isFetchParams())
+                            .fetchDescImages(request.isFetchDescImages())
+                            .build());
         } catch (HumanChallengeException e) {
             return needHumanBody(e);
         } catch (TaobaoLoginRequiredException e) {
