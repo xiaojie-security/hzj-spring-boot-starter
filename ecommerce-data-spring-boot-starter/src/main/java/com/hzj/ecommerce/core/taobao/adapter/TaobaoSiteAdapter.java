@@ -1,6 +1,8 @@
 package com.hzj.ecommerce.core.taobao.adapter;
 
 import com.hzj.ecommerce.adapter.AbstractSiteAdapter;
+import com.hzj.ecommerce.core.taobao.detail.TaobaoDetailParser;
+import com.hzj.ecommerce.core.taobao.detail.TaobaoDetailScripts;
 import com.hzj.ecommerce.core.taobao.detector.TaobaoDetectors;
 import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
 import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
@@ -19,6 +21,8 @@ import com.hzj.playwright.core.service.PlaywrightService;
 import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.microsoft.playwright.Frame;
+import com.microsoft.playwright.Page;
+import com.microsoft.playwright.options.WaitUntilState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -451,6 +455,16 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 采集商品详情，按任务选项选址与处理失败。
      *
+     * <p>分四段采集，优先级从稳定到易变：</p>
+     * <ol>
+     *     <li><b>内嵌数据</b>：首屏 HTML 里的 JSON，SKU 组合、价格库存、规格维度、
+     *         评价数量、店铺评分都在这里，字段名稳定，是主要来源；</li>
+     *     <li><b>DOM 兜底</b>：内嵌数据缺失（老版页面 / 被拦到中间页）时，用选择器取
+     *         标题、价格、店铺、主图；</li>
+     *     <li><b>参数信息</b>：这类数据不在内嵌 JSON 里，只能读「参数信息」页签的 DOM；</li>
+     *     <li><b>图文详情</b>：需要另开标签页加载描述应用，耗时最长，可配置关闭。</li>
+     * </ol>
+     *
      * @param url         商品详情页地址
      * @param taskOptions 任务选项，可为空
      * @return 商品详情
@@ -465,16 +479,103 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
             applySource(detail, null);
             detail.setUrl(page.url());
             detail.setItemId(itemIdFromUrl(page.url()));
-            String title = firstText(page, selectors.getDetailTitleSelector());
-            detail.setTitle(title != null ? title : trimToNull(page.title()));
-            detail.setPrice(parsePrice(firstText(page, selectors.getDetailPriceSelector())));
-            detail.setShopName(firstText(page, selectors.getDetailShopSelector()));
-            detail.setImages(imageSrcs(page, selectors.getDetailImageSelector()));
+
+            TaobaoDetailParser.Parsed parsed = TaobaoDetailParser.enrich(
+                    jsString(page, TaobaoDetailScripts.EXTRACT_DATA), detail);
+
+            fillFromDom(page, detail);
+
+            TaobaoDetailParser.fillAttributes(
+                    jsString(page, TaobaoDetailScripts.EXTRACT_PARAMS), detail);
+
+            if (detail.getReviewCountText() == null) {
+                TaobaoDetailParser.fillReviewHead(
+                        jsString(page, TaobaoDetailScripts.EXTRACT_REVIEW_HEAD), detail);
+            }
+
+            if (selectors.isFetchDescImages() && parsed.descUrl() != null) {
+                detail.setDescImages(loadDescImages(page, parsed.descUrl()));
+            }
             return detail;
         };
         return taskOptions == null
                 ? playwrightService.execute(action)
                 : playwrightService.execute(taskOptions, action);
+    }
+
+    /**
+     * DOM 兜底：只填内嵌数据没给出的字段。
+     *
+     * <p>刻意只补 null，不覆盖。内嵌数据里的价格带「起」字、图集带色卡对照，
+     * 与页面展示顺序一致；DOM 取值受渲染时序影响更大，两者冲突时以内嵌数据为准。</p>
+     */
+    private void fillFromDom(PlaywrightPage page, ProductDetail detail) {
+        if (detail.getTitle() == null) {
+            String title = firstText(page, selectors.getDetailTitleSelector());
+            detail.setTitle(title != null ? title : trimToNull(page.title()));
+        }
+        if (detail.getPrice() == null) {
+            detail.setPrice(parsePrice(firstText(page, selectors.getDetailPriceSelector())));
+        }
+        if (detail.getShopName() == null) {
+            detail.setShopName(firstText(page, selectors.getDetailShopSelector()));
+        }
+        if (detail.getImages() == null || detail.getImages().isEmpty()) {
+            detail.setImages(imageSrcs(page, selectors.getDetailImageSelector()));
+        }
+    }
+
+    /**
+     * 执行返回字符串的 JS，失败时降级为 null。
+     *
+     * <p>详情采集是多段拼起来的，单段脚本报错（页面改版、元素不存在）不应该让
+     * 整次采集作废——已经拿到的字段仍然有价值，缺的部分留空即可。</p>
+     */
+    private String jsString(PlaywrightPage page, String expression) {
+        try {
+            Object value = page.js(expression);
+            return value == null ? null : String.valueOf(value);
+        } catch (RuntimeException e) {
+            log.warn("详情采集脚本执行失败，已跳过该段: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 另开标签页加载图文详情并收集图片。
+     *
+     * <p>用同一个 BrowserContext 而不是新开上下文：描述页要校验登录态与来源，
+     * 换上下文会退回未登录状态、图片直接加载不出来。</p>
+     *
+     * <p>失败只记日志并返回空集合：图文详情是附加信息，采不到不该影响价格库存这些主数据。</p>
+     */
+    private List<String> loadDescImages(PlaywrightPage page, String descUrl) {
+        Page raw = null;
+        try {
+            raw = page.context().newPage();
+            // 后台标签页会被 Chrome 降低渲染优先级，描述页的图要等更久才写入 img
+            raw.bringToFront();
+            raw.navigate(descUrl, new Page.NavigateOptions()
+                    .setWaitUntil(WaitUntilState.DOMCONTENTLOADED)
+                    .setTimeout(selectors.getDescTimeoutMillis()));
+            raw.waitForTimeout(selectors.getDescRenderMillis());
+            Object value = raw.evaluate(TaobaoDetailScripts.EXTRACT_DESC_IMAGES);
+            List<String> images = TaobaoDetailParser.parseStringList(
+                    value == null ? null : String.valueOf(value));
+            log.info("图文详情采集完成: 图片 {} 张", images.size());
+            return images;
+        } catch (RuntimeException e) {
+            log.warn("图文详情采集失败，已跳过: {}", e.getMessage());
+            return new ArrayList<>();
+        } finally {
+            if (raw != null) {
+                try {
+                    raw.close();
+                } catch (RuntimeException ignored) {
+                    // 页面已随用户浏览器关闭而消失时 close 会抛异常，忽略即可
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------

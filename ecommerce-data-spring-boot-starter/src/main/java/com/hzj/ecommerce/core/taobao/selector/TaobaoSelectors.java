@@ -110,6 +110,30 @@ public class TaobaoSelectors {
     private String detailImageSelector = "img[class*=mainPic--], #J_ImgBooth, .tb-booth img, .main-img img";
 
     /**
+     * 是否采集图文详情图片（详情页「图文详情」页签里的长图）。
+     *
+     * <p>默认开启，因为这是「看图复刻」的主要素材。但它需要另开一个标签页加载
+     * {@code item.pcADescUrl}（一个独立应用），单次多花几秒；只要价格库存不要素材时，
+     * 把它设为 {@code false} 可显著缩短单商品耗时。</p>
+     */
+    private boolean fetchDescImages = true;
+
+    /**
+     * 图文详情页的加载超时（毫秒）。
+     *
+     * <p>比普通页面给得宽：描述页图片多、常走 CDN，跨公网隧道下容易超过默认 30 秒。</p>
+     */
+    private double descTimeoutMillis = 45000;
+
+    /**
+     * 图文详情页打开后额外等待的渲染时间（毫秒）。
+     *
+     * <p>描述页的图片是懒加载的，导航完成时 {@code img} 往往还没插入；
+     * 实测等 6 秒能拿到 60+ 张，等太短会只拿到首屏几张。宁可多等，也不要拿到残缺图集。</p>
+     */
+    private long descRenderMillis = 6000;
+
+    /**
      * 人机校验（滑块 / 风控弹窗）容器选择器，命中任意一个即判定为人机校验。
      *
      * <p>淘宝有两代风控弹层：老的 nc 滑块（{@code #nc_1_wrapper} / {@code .nc-container}）与

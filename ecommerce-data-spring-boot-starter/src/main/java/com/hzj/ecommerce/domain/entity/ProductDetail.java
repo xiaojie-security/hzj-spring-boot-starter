@@ -176,6 +176,91 @@ public class ProductDetail {
     private List<String> tags = new ArrayList<>();
 
     // ------------------------------------------------------------------
+    // 规格维度
+    // ------------------------------------------------------------------
+
+    /**
+     * 规格维度：颜色、容量、版本、尺码等可选项，按页面顺序。
+     *
+     * <p><b>和 {@link #skus} 是「轴」与「点」的关系，不能互推：</b>这里是每个维度各自
+     * 有哪些可选值（含色卡图），{@code skus} 是这些维度的合法组合及各自价格库存。
+     * 想渲染规格选择器只用本字段就够；想算真实成交价必须用 {@code skus}——
+     * 因为部分组合并不存在（例如「亚麻灰 + 1TB」可能根本没有这个 SKU）。</p>
+     */
+    @Builder.Default
+    private List<SpecDimension> specDimensions = new ArrayList<>();
+
+    /**
+     * 总库存：各 SKU 库存之和；页面不公开库存时为 null。
+     */
+    private Long totalStock;
+
+    // ------------------------------------------------------------------
+    // 评价
+    // ------------------------------------------------------------------
+
+    /**
+     * 评价数量。页面文案「用户评价·4000+」解析为 {@code 4000}，
+     * 原始文案保留在 {@link #reviewCountText}。
+     */
+    private Long reviewCount;
+
+    /**
+     * 评价数量原始文案，例如 {@code 4000+}、{@code 3万+}。
+     *
+     * <p>淘宝大量商品只给区间文案，{@code reviewCount} 是它的下界近似值，
+     * 需要精确口径时以本字段为准。</p>
+     */
+    private String reviewCountText;
+
+    /**
+     * 好评率文案，例如「近3个月好评率高达98.0%」。
+     */
+    private String favorableRate;
+
+    /**
+     * 评价标签及提及次数，例如「使用体验很棒」883 次。
+     */
+    @Builder.Default
+    private List<ReviewTag> reviewTags = new ArrayList<>();
+
+    // ------------------------------------------------------------------
+    // 店铺评分与履约
+    // ------------------------------------------------------------------
+
+    /**
+     * 店铺 DSR 评分：宝贝描述 / 卖家服务 / 物流服务三项。
+     */
+    @Builder.Default
+    private List<ShopScore> shopScores = new ArrayList<>();
+
+    /**
+     * 运费文案，例如「顺丰包邮」。
+     */
+    private String freight;
+
+    // ------------------------------------------------------------------
+    // 图文详情与视频
+    // ------------------------------------------------------------------
+
+    /**
+     * 图文详情图：详情页「图文详情」页签里的长图，按页面顺序。
+     *
+     * <p><b>和 {@link #images} 的区别</b>：{@code images} 是商品头部的图集（几张白底主图），
+     * 本字段是详情描述里的长图，一个商品常见几十张。两者来源不同——
+     * 图集在内嵌数据里，图文详情要单独打开描述页，因此本字段可能为空
+     * （采集时关闭了图文详情，或描述页加载失败）。</p>
+     */
+    @Builder.Default
+    private List<String> descImages = new ArrayList<>();
+
+    /**
+     * 主图视频地址。
+     */
+    @Builder.Default
+    private List<String> videos = new ArrayList<>();
+
+    // ------------------------------------------------------------------
     // 采集上下文
     // ------------------------------------------------------------------
 
@@ -200,9 +285,19 @@ public class ProductDetail {
     public static class Sku {
 
         /**
-         * 规格描述，例如「黑色 / 128G」。
+         * 平台 SKU 标识，用于与商家系统对齐或按规格下单。
+         */
+        private String skuId;
+
+        /**
+         * 规格描述，例如「黑色 / 128G」。由各维度值按页面顺序拼接而成。
          */
         private String spec;
+
+        /**
+         * 平台规格路径，原样保留 {@code pid:vid;pid:vid} 形式，便于反查维度值。
+         */
+        private String propPath;
 
         /**
          * 该规格的价格。
@@ -215,9 +310,117 @@ public class ProductDetail {
         private Long stock;
 
         /**
+         * 库存原始文案，例如「有货(限购1件)」。
+         *
+         * <p>淘宝常把限购写在这里而不是库存数里，只看 {@code stock} 会丢掉限购信息。</p>
+         */
+        private String stockText;
+
+        /**
          * 是否可售，页面未标注时为空。
          */
         private Boolean available;
+
+        /**
+         * 该规格对应的图片，通常就是选中这个规格后大图区显示的图。
+         */
+        private String image;
+    }
+
+    /**
+     * 一个规格维度（轴），例如「机身颜色」「存储容量」。
+     */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class SpecDimension {
+
+        /**
+         * 平台维度 ID（pid），例如 {@code 1627207}。
+         */
+        private String pid;
+
+        /**
+         * 维度名，页面原文，例如「机身颜色」。
+         */
+        private String name;
+
+        /**
+         * 该维度的可选值，按页面顺序。
+         */
+        @Builder.Default
+        private List<SpecValue> values = new ArrayList<>();
+    }
+
+    /**
+     * 规格维度上的一个可选值，例如「亚麻灰」。
+     */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class SpecValue {
+
+        /**
+         * 平台值 ID（vid），是 {@link Sku#getPropPath()} 里的后半段。
+         */
+        private String vid;
+
+        /**
+         * 值名称，页面原文，例如「亚麻灰」。
+         */
+        private String name;
+
+        /**
+         * 色卡 / 规格小图，非颜色维度通常为空。
+         */
+        private String image;
+    }
+
+    /**
+     * 一条评价标签，例如「使用体验很棒」被提及 883 次。
+     */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ReviewTag {
+
+        /**
+         * 标签文案，页面原文。
+         */
+        private String name;
+
+        /**
+         * 提及次数，页面未给出时为空。
+         */
+        private Long count;
+    }
+
+    /**
+     * 一项店铺 DSR 评分。
+     */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ShopScore {
+
+        /**
+         * 评分项名称，例如「宝贝描述」「物流服务」。
+         */
+        private String title;
+
+        /**
+         * 评分值，保留页面原文（可能是 {@code 4.8}）。
+         */
+        private String score;
+
+        /**
+         * 高于 / 低于同行水平的文案，例如「高」。
+         */
+        private String level;
     }
 
     /**
