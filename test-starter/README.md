@@ -124,32 +124,33 @@ PlaywrightPage page = service.open(url, options);
 - 等待是**阻塞**的，`RETRY_WAIT` 会占住线程，请放到专用任务线程池，别挂在 Web 请求线程上。
 - 通知是 best-effort：推送失败只记日志，不会覆盖原始任务异常；URL 已去掉 query/fragment，不会把 token 带出去。
 
-### 人机校验：检测器链，只检测不绕过
+### 人机校验：检测器由调用方持有，只检测不绕过
 
-检测能力在 `core/detector` 下按策略模式拆分：`ChallengeDetector` 接口 + `HumanVerificationDetector`（滑块 / punish 风控页）+ `CaptchaDetector`（图形 / 短信验证码），由 `ChallengeDetectorManager` 串成链，按 `order()` 执行、首个命中即返回。
+检测能力在 `core/detector` 下按策略接口拆分：`ChallengeDetector` + `HumanVerificationDetector`（滑块 / punish 风控页）+ `CaptchaDetector`（图形 / 短信验证码）。**没有管理器，也没有容器自动收集**：检测器是一个普通列表，调用方自己持有、自己按顺序执行。
 
 **特征归属**：内置的两个检测器只带跨站点文案（`请完成安全验证`、`verify you are human`、`unusual traffic`），`#nc_1_wrapper`、`#baxia-dialog`、`#J_CheckCode` 这类选择器属于站点知识，由站点层注入——所以下面「站点定制」那段不是可选项，而是接入站点时必做的一步。
 
 ```java
-// 默认链：人机校验 → 验证码（都只有文案，选择器为空）
-ChallengeDetector chain = ChallengeDetectorManager.defaults();
-
 // 站点定制：把淘宝的选择器与 URL 特征补齐（实际由 TaobaoSelectors 提供）
-ChallengeDetector taobaoChain = ChallengeDetectorManager.of(
-        HumanVerificationDetector.builder()
-                .selectors(List.of("#nc_1_wrapper", "#baxia-dialog"))
-                .urlPatterns(List.of("_____tmd_____", "punish"))
-                .build(),
-        CaptchaDetector.defaults());
+ChallengeDetector siteHuman = HumanVerificationDetector.builder()
+        .selectors(List.of("#nc_1_wrapper", "#baxia-dialog"))
+        .urlPatterns(List.of("_____tmd_____", "punish"))
+        .build();
+ChallengeDetector siteCaptcha = CaptchaDetector.builder()
+        .selectors(List.of("#J_CheckCode"))
+        .build();
 
-ChallengeHit hit = ChallengeGuard.detect(page.raw(), taobaoChain);   // 只要结果（type / reason / frameUrl），不抛
-ChallengeGuard.assertNone(page.raw(), taobaoChain);                 // 命中抛 HumanChallengeException
-ChallengeGuard.await(page.raw(), taobaoChain, 120_000, 2_000);      // 原地等人工解开，超时才抛
+// 列表顺序就是执行顺序
+List<ChallengeDetector> detectors = List.of(siteHuman, siteCaptcha);
+
+ChallengeHit hit = ChallengeGuard.detect(page.raw(), siteHuman);   // 单个：只要结果（type / reason / frameUrl），不抛
+ChallengeGuard.assertNone(page.raw(), siteHuman);                  // 命中抛 HumanChallengeException
+ChallengeGuard.await(page.raw(), detectors, 120_000, 2_000);       // 整组一起等，超时才抛
 ```
 
 淘宝 / 阿里系的滑块不是渲染在主文档里，而是把 `punish` 页面装进 `iframe`，所以只查主文档会漏判（最后报成「商品元素没匹配到」）。检测器会遍历所有 frame 逐帧判定，**但只认可见 frame**：验证通过后淘宝把 punish iframe 隐藏而非移除，隐藏 frame 的 `body.innerText` 仍能读到「请拖动下方滑块」，不过滤可见性就会在人工过完滑块后一直判「校验未解除」直到超时。
 
-容器里所有 `ChallengeDetector` Bean 会自动进 `playwrightChallengeDetectorManager` 链，新增校验形态加一个 Bean 即可，调用方不用改。
+新增校验形态不用改框架：实现 `ChallengeDetector`，加进自己的列表即可；`DetectorChains.build(config, custom)` 可按 `PlaywrightStaticConfig.detector` 的开关决定要不要追加内置实现。
 
 只识别、不破解：滑块和点选必须真人在真实浏览器里完成。示例工程里 `/demo/captcha-check` 用本地 `fixtures/challenge.html` 演示命中，`/demo/retry-task` 用抛 `HumanChallengeException` 的方式模拟「人工在重试预算内解决了验证码」。
 

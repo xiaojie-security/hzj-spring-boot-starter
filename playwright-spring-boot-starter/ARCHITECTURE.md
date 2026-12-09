@@ -370,18 +370,21 @@ public class WecomTaskNotifier implements TaskNotifier {
 
 同一个通知器实例可以复用于多个任务，也可以按业务给不同任务传不同实现；Starter 不持有、不缓存任何通知器。
 
-### 6.5 人机校验：检测器链，只检测不绕过
+### 6.5 人机校验：检测器由调用方持有，只检测不绕过
 
-识别能力按「策略模式 + 检测器链」组织在 `core/detector`：
+识别能力按「策略接口 + 调用方组装列表」组织在 `core/detector`：
 
 | 角色 | 职责 |
 | --- | --- |
-| `ChallengeDetector` | 检测器接口：`name()` / `order()` / `enabled()` / `detect(page)`，返回 `ChallengeHit` 或 `null`；外部扩展的唯一契约 |
+| `ChallengeDetector` | 检测器接口：`name()` / `order()` / `enabled()` / `detect(page)`，返回 `ChallengeHit` 或 `null`；扩展的唯一契约 |
 | `HumanVerificationDetector` | 人机校验（滑块 / 点选 / punish 风控页），跨 frame 判定；内置只有跨站点文案，**不含任何站点选择器** |
 | `CaptchaDetector` | 验证码（图形 / 短信 / 报错提示）；同上，选择器只留跨站点命名 |
-| `ChallengeDetectorManager` | 检测的唯一执行入口：按 `order()` 依次执行，首个命中即返回；自身也实现检测器接口（组合模式） |
 | `ChallengeGuard` | 页面之外的执行入口：`detect` / `assertNone` / `await`，负责轮询等人工。**`PlaywrightPage` 不参与检测** |
 | `ChallengeHit` | 命中结果：`type` + `detector` + `reason` + `frameUrl`（已去 query） |
+
+**没有管理器，也没有容器收集**。检测器就是一个普通列表，调用方自己持有：
+要加一种校验形态，往列表里加一个实现；要多个检测器一起判断，按顺序多调几次
+`ChallengeGuard.detect`，或把整组交给 `ChallengeGuard.await`。
 
 **特征归属**：`#nc_1_wrapper` / `#baxia-dialog` / `iframe[src*="punish"]` / `#J_CheckCode` 这类
 是站点风控组件的命名，属于站点知识，由站点层（如 `TaobaoSelectors`）注入。Starter 只提供
@@ -390,39 +393,35 @@ public class WecomTaskNotifier implements TaskNotifier {
 不必重抄 200 行扫描逻辑。
 
 ```java
-// 默认链：人机校验 → 验证码；两者都只有跨站点文案，选择器 / URL 特征由站点层补
-ChallengeDetector chain = ChallengeDetectorManager.defaults();
+// 站点定制：选择器与 URL 特征全部来自站点层
+ChallengeDetector siteHuman = HumanVerificationDetector.builder()
+        .selectors(List.of("#nc_1_wrapper", "#baxia-dialog"))
+        .urlPatterns(List.of("_____tmd_____", "punish", "x5sec"))
+        .build();
+ChallengeDetector siteCaptcha = CaptchaDetector.builder()
+        .selectors(List.of("#J_CheckCode"))
+        .build();
 
-// 站点定制：把淘宝的 punish 特征交给人机校验检测器（选择器全部来自站点层）
-ChallengeDetector taobaoChain = ChallengeDetectorManager.of(
-        HumanVerificationDetector.builder()
-                .selectors(List.of("#nc_1_wrapper", "#baxia-dialog"))
-                .urlPatterns(List.of("_____tmd_____", "punish", "x5sec"))
-                .build(),
-        CaptchaDetector.defaults());
+// 只有列表，没有管理器；顺序即执行顺序
+List<ChallengeDetector> detectors = DetectorChains.build(null, List.of(siteHuman, siteCaptcha));
 
-ChallengeHit hit = ChallengeGuard.detect(page.raw(), taobaoChain);   // 只要结果，不抛
-ChallengeGuard.assertNone(page.raw(), taobaoChain);                 // 命中抛 HumanChallengeException
-ChallengeGuard.await(page.raw(), taobaoChain, 120_000, 2_000);      // 原地等人工解开，超时抛异常
+ChallengeHit hit = ChallengeGuard.detect(page.raw(), detectors.get(0));  // 单个：只要结果，不抛
+ChallengeGuard.assertNone(page.raw(), siteHuman);                        // 命中抛 HumanChallengeException
+ChallengeGuard.await(page.raw(), detectors, 120_000, 2_000);             // 整组一起等，超时抛异常
 ```
 
 `PlaywrightPage` **不认识任何检测器**：它只负责导航、交互、采集、截图与 `storageState`，
 通过 `raw()` 交出原生 `Page`。检测的触发时机、等待时长、命中后的动作全部由业务层决定。
 
-Spring 链路里由 `PlaywrightConfiguration` 用构造器装配唯一一条链 Bean：容器内所有
-`ChallengeDetector` Bean 自动进链（外部扩展只需实现接口并注册 Bean），内置两个检测器是否
-参与由 `PlaywrightStaticConfig.detector` 的开关决定（`enabled` / `humanVerification` /
-`captcha`，关闭则不注入），链条本身由 `DetectorChains.build` 统一组装。
-检测能力不进入页面对象：业务层拿 `page.raw()` 调 `ChallengeGuard`，或直接调
-`ChallengeDetectorManager.detect`；不传检测器就不检测，不存在页面内藏的默认值。
+`PlaywrightConfiguration` **不注册任何检测器 Bean**。内置的人机校验 / 验证码是否进入列表，
+只由 `DetectorChains.build(config, custom)` 里那次 `PlaywrightStaticConfig.detector` 判断决定
+（`enabled` / `humanVerification` / `captcha`）；关掉就一个都不加，列表为空即不检测。
 
-容器内所有 `ChallengeDetector` Bean 会被自动收进 `playwrightChallengeDetectorManager`，新增校验形态只需加一个 Bean：
+新增校验形态不需要改框架、也不依赖容器：
 
 ```java
-@Bean
-ChallengeDetector mySiteDetector() {
-    return HumanVerificationDetector.builder().urlPatterns(List.of("/my-punish")).build();
-}
+List<ChallengeDetector> detectors = new ArrayList<>(baseDetectors);
+detectors.add(new MySiteDetector());      // 自己实现 ChallengeDetector
 ```
 
 **为什么要跨 frame 判定**：淘宝 / 天猫 / 阿里系的风控弹层不是渲染在主文档里，而是把一个 `punish` 页面整体装进 `iframe`。此时主文档 `body.innerText` 读不到「请拖动下方滑块」，`page.locator("#nc_1_wrapper")` 也匹配不到元素，两路全部漏判，最后表现成「商品元素没匹配到」这种完全误导的报错。因此检测器会遍历 `page.frames()`（含跨域 iframe）逐帧判定，并额外扫描主文档中可见 iframe 的 `src` 是否指向校验域（`punish` / `_____tmd_____`）。
@@ -559,7 +558,7 @@ sequenceDiagram
 | 异常通知 | 实现 `TaskNotifier`，在 `PlaywrightTaskOptions` 中传入 | 企业微信/钉钉/邮件告警、验证码触发提示人工介入 |
 | 失败策略 | `PlaywrightTaskOptions`（中断 / 等待重试 + 次数 + 间隔） | 验证码等待人工、网络抖动重试 |
 | 分页采集 | `PlaywrightPageTaskOptions` + `service.paginate(...)`，页码地址与选择器由平台模块提供 | 商品列表页、订单列表、搜索结果翻页、断点续采 |
-| 校验识别 | 实现 `ChallengeDetector` Bean（自动进 `ChallengeDetectorManager` 链） | 站点专属校验页识别、新增校验形态 |
+| 校验识别 | 实现 `ChallengeDetector`，自己放进列表并调 `ChallengeGuard` | 站点专属校验页识别、新增校验形态 |
 | 浏览器管理 | 提供 `BrowserManager` Bean | 自定义连接池 / 多 Browser 实例 |
 | 采集服务 | 提供 `PlaywrightService` Bean | 增加业务专属采集方法 |
 | 底层驱动 | 提供 `Playwright` Bean | 自定义驱动初始化 |
@@ -629,10 +628,10 @@ playwright-spring-boot-starter/
 │   │   │   └── impl/DefaultPlaywrightService.java
 │   │   ├── guard/                                   # 动作安全守卫
 │   │   │   └── ActionGuard.java / DefaultActionGuard.java
-│   │   ├── detector/                                # 人机校验检测器（策略模式 + 检测器链）
+│   │   ├── detector/                                # 人机校验检测器（调用方自己组装，无管理器）
 │   │   │   ├── ChallengeDetector.java               # 检测器接口
-│   │   │   ├── ChallengeDetectorManager.java        # 管理器链，本身也是检测器（唯一执行入口）
-│   │   │   ├── DetectorChains.java                  # 链装配：外部 Bean + 内置实现按开关合并
+│   │   │   ├── ChallengeGuard.java                  # 执行入口：detect / assertNone / await
+│   │   │   ├── DetectorChains.java                  # 列表装配：外部实现 + 内置实现按开关合并
 │   │   │   ├── ChallengeScanner.java                # 可见作用域扫描（主文档 + 可见子 frame）
 │   │   │   ├── entity/ChallengeHit.java             # 命中结果：类型 / 检测器 / 依据 / frame 地址
 │   │   │   ├── enums/ChallengeType.java
