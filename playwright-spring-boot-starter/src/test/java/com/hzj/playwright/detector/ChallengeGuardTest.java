@@ -1,11 +1,11 @@
 package com.hzj.playwright.detector;
 
-import com.hzj.playwright.core.detector.ChallengeDetector;
-import com.hzj.playwright.core.detector.ChallengeGuard;
-import com.hzj.playwright.core.detector.entity.ChallengeHit;
-import com.hzj.playwright.core.detector.enums.ChallengeType;
-import com.hzj.playwright.core.detector.impl.CaptchaDetector;
-import com.hzj.playwright.core.detector.impl.HumanVerificationDetector;
+import com.hzj.playwright.core.detector.challenge.ChallengeDetector;
+import com.hzj.playwright.core.detector.challenge.ChallengeGuard;
+import com.hzj.playwright.core.detector.challenge.entity.ChallengeHit;
+import com.hzj.playwright.core.detector.challenge.enums.ChallengeType;
+import com.hzj.playwright.core.detector.challenge.impl.CaptchaDetector;
+import com.hzj.playwright.core.detector.challenge.impl.HumanVerificationDetector;
 import com.hzj.playwright.exception.HumanChallengeException;
 import com.microsoft.playwright.ElementHandle;
 import com.microsoft.playwright.Frame;

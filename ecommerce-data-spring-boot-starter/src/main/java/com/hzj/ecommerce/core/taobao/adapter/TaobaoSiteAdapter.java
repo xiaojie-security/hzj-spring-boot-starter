@@ -1,18 +1,18 @@
 package com.hzj.ecommerce.core.taobao.adapter;
 
 import com.hzj.ecommerce.adapter.AbstractSiteAdapter;
-import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
 import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
+import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
 import com.hzj.ecommerce.domain.entity.ProductItem;
-import com.hzj.playwright.core.detector.entity.ChallengeHit;
+import com.hzj.playwright.core.detector.challenge.ChallengeDetector;
+import com.hzj.playwright.core.detector.challenge.ChallengeGuard;
+import com.hzj.playwright.core.detector.challenge.entity.ChallengeHit;
+import com.hzj.playwright.core.detector.challenge.impl.CaptchaDetector;
+import com.hzj.playwright.core.detector.challenge.impl.HumanVerificationDetector;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
-import com.hzj.playwright.core.detector.ChallengeDetector;
-import com.hzj.playwright.core.detector.ChallengeGuard;
-import com.hzj.playwright.core.detector.impl.CaptchaDetector;
-import com.hzj.playwright.core.detector.impl.HumanVerificationDetector;
 import com.hzj.playwright.core.notifier.TaskNotifierSupport;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
@@ -24,12 +24,7 @@ import org.slf4j.LoggerFactory;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;

@@ -1,7 +1,7 @@
-package com.hzj.playwright.core.detector.impl;
+package com.hzj.playwright.core.detector.challenge.impl;
 
-import com.hzj.playwright.core.detector.AbstractChallengeDetector;
-import com.hzj.playwright.core.detector.enums.ChallengeType;
+import com.hzj.playwright.core.detector.challenge.AbstractChallengeDetector;
+import com.hzj.playwright.core.detector.challenge.enums.ChallengeType;
 import lombok.Builder;
 
 import java.util.List;

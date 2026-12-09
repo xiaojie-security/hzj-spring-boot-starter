@@ -1,6 +1,6 @@
-package com.hzj.playwright.core.detector;
+package com.hzj.playwright.core.detector.challenge;
 
-import com.hzj.playwright.core.detector.entity.ChallengeHit;
+import com.hzj.playwright.core.detector.challenge.entity.ChallengeHit;
 import com.hzj.playwright.exception.HumanChallengeException;
 import com.microsoft.playwright.Page;
 import org.slf4j.Logger;

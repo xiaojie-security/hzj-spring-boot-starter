@@ -1,8 +1,8 @@
 package com.hzj.playwright.detector;
 
-import com.hzj.playwright.core.detector.entity.ChallengeHit;
-import com.hzj.playwright.core.detector.enums.ChallengeType;
-import com.hzj.playwright.core.detector.impl.HumanVerificationDetector;
+import com.hzj.playwright.core.detector.challenge.entity.ChallengeHit;
+import com.hzj.playwright.core.detector.challenge.enums.ChallengeType;
+import com.hzj.playwright.core.detector.challenge.impl.HumanVerificationDetector;
 import com.microsoft.playwright.ElementHandle;
 import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Locator;

@@ -1,6 +1,6 @@
-package com.hzj.playwright.core.detector.entity;
+package com.hzj.playwright.core.detector.challenge.entity;
 
-import com.hzj.playwright.core.detector.enums.ChallengeType;
+import com.hzj.playwright.core.detector.challenge.enums.ChallengeType;
 
 /**
  * 检测命中的结果。

@@ -2,7 +2,7 @@ package com.hzj.playwright.config;
 
 import com.hzj.playwright.core.client.BrowserManager;
 import com.hzj.playwright.core.client.impl.DefaultBrowserManager;
-import com.hzj.playwright.core.detector.ChallengeDetector;
+import com.hzj.playwright.core.detector.challenge.ChallengeDetector;
 import com.hzj.playwright.core.enums.ActionRisk;
 import com.hzj.playwright.core.guard.ActionGuard;
 import com.hzj.playwright.core.guard.DefaultActionGuard;

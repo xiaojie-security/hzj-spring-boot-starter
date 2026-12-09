@@ -1,4 +1,4 @@
-package com.hzj.playwright.core.detector.enums;
+package com.hzj.playwright.core.detector.challenge.enums;
 
 /**
  * 人机校验的类型。

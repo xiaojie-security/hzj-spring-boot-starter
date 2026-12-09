@@ -2,9 +2,9 @@ package com.hzj.ecommerce.core.taobao.adapter;
 
 import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
 import com.hzj.ecommerce.domain.entity.ProductItem;
-import com.hzj.playwright.core.detector.ChallengeDetector;
-import com.hzj.playwright.core.detector.entity.ChallengeHit;
-import com.hzj.playwright.core.detector.enums.ChallengeType;
+import com.hzj.playwright.core.detector.challenge.ChallengeDetector;
+import com.hzj.playwright.core.detector.challenge.ChallengeHit;
+import com.hzj.playwright.core.detector.challenge.enums.ChallengeType;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.page.PlaywrightPage;

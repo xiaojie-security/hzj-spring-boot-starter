@@ -1,4 +1,4 @@
-package com.hzj.playwright.core.detector;
+package com.hzj.playwright.core.detector.challenge;
 
 import com.microsoft.playwright.ElementHandle;
 import com.microsoft.playwright.Frame;
