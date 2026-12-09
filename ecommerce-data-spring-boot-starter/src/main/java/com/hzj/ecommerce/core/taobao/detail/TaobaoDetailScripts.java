@@ -75,6 +75,41 @@ public final class TaobaoDetailScripts {
     public static final String EXTRACT_DESC_IMAGES =
             LoadJavaScriptUtils.classpathScript(SCRIPT_DIR + "extract-desc-images.js");
 
+    /**
+     * 采集「用户评价」页签的评价正文，返回 {@code [{nick,date,content,spec,likes}]} 的 JSON。
+     *
+     * <p>这是一个 <b>async</b> 脚本：评价是滚动加载的，脚本内部自己滚动、等待、再收集，
+     * 直到够数或滚到底。放在一次 evaluate 里跑完，比 Java 侧来回调用省 N 次往返。</p>
+     *
+     * <p>条数上限写在脚本里的 {@value #REVIEW_LIMIT_PLACEHOLDER} 占位符上，
+     * 调用前由 Java 侧替换成具体数字 —— {@code page.evaluate(String)} 不接受入参，
+     * 用占位符替换比塞全局变量干净，也便于单测里直接断言替换结果。</p>
+     */
+    public static final String EXTRACT_REVIEWS = LoadJavaScriptUtils.classpathScript(SCRIPT_DIR + "extract-reviews.js");
+
+    /**
+     * 评价条数上限的占位符。
+     */
+    public static final String REVIEW_LIMIT_PLACEHOLDER = "__LIMIT__";
+
+    /**
+     * 点开「参数信息」页签，返回是否点到。
+     *
+     * <p>参数表在页签里，未展开时 DOM 里没有 {@code generalParamsInfoItem--} 节点，
+     * 直接抽取会得到空表 —— 看起来像"这个商品没参数"，所以要先点一次。</p>
+     */
+    public static final String OPEN_PARAMS_TAB =
+            LoadJavaScriptUtils.classpathScript(SCRIPT_DIR + "open-params-tab.js");
+
+    /**
+     * 点开「用户评价」页签，返回是否点到。
+     *
+     * <p>只在页面上<b>没有</b>评价列表节点时才点：默认页签就是用户评价，多此一点
+     * 反而可能把已展开的区域收起来。</p>
+     */
+    public static final String OPEN_REVIEW_TAB =
+            LoadJavaScriptUtils.classpathScript(SCRIPT_DIR + "open-review-tab.js");
+
     private TaobaoDetailScripts() {
     }
 }

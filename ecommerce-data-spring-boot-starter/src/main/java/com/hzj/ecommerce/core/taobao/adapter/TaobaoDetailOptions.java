@@ -6,29 +6,43 @@ import lombok.Builder;
 import lombok.Getter;
 
 /**
- * 淘宝「列表 + 逐项详情」组合采集的详情配置。
+ * 淘宝详情采集配置：决定<b>采详情页的哪些区域</b>。
  *
- * <p><b>为什么放在淘宝适配器包里</b>：这是 {@link TaobaoSiteAdapter#searchPagesWithDetail}
- * 的参数，属于淘宝侧的增强能力，不进 {@code SiteAdapter} 契约 —— 别家站点没有「列表页 + 详情页
- * 分两次导航」这种同构结构，硬塞进通用接口反而逼所有实现跟进。</p>
+ * <p><b>为什么没有「采几条」的限额了</b>：{@link TaobaoSiteAdapter#searchPagesWithDetail}
+ * 的语义就是「列表里每一个商品配一份详情」，一对一是它的定义，不是参数。
+ * 限额其实是「只要前 N 条」的业务筛选，该由调用方拿到结果后自己截断 ——
+ * 采一半再返回一半详情，看起来像成功，实际是静默丢数据。</p>
  *
- * <p><b>为什么要有这一组开关</b>：详情页是列表页之外的整次导航，淘宝实测 ≈9 秒/条，
- * 一页 44 条就是 6 分钟。批量补详情一旦没有闸门，一次请求能跑到几小时；
- * 中途撞上滑块或登录失效更是每条都要白等。所以默认值一律取「保守」：
- * 每页只补 {@value #DEFAULT_MAX_PER_PAGE} 条、不采图文详情、命中校验/登录即停、
- * 不额外重试。</p>
+ * <h2>三个区域开关，默认全关</h2>
+ * <p>详情页可以分成「核心区」和三个扩展页签。核心区（标题、价格、店铺、规格、SKU、图集、
+ * 视频）全部来自首屏内嵌 JSON，采与不采成本一样，所以没有开关；下面三块要额外动作，
+ * 因此各有开关，且<b>默认全部关闭</b>，即只采核心区：</p>
+ *
+ * <table border="1">
+ *     <caption>开关与代价</caption>
+ *     <tr><th>开关</th><th>采什么</th><th>额外代价</th></tr>
+ *     <tr><td>{@code fetchReviews}</td><td>评价总数、好评率、评价标签、评价正文（条数由
+ *         {@code reviewLimit} 控制）</td><td>要滚动并等评价列表渲染，约 +2~4 秒</td></tr>
+ *     <tr><td>{@code fetchParams}</td><td>参数信息页签（品牌、型号、操作系统…）</td>
+ *         <td>页签未展开时要先点一次，约 +1~2 秒</td></tr>
+ *     <tr><td>{@code fetchDescImages}</td><td>图文详情长图</td>
+ *         <td>另开标签页并等懒加载，<b>固定 +6 秒以上</b></td></tr>
+ * </table>
+ *
+ * <h2>仍然保留的失败策略</h2>
+ * <p>命中滑块 / 登录失效是否停掉本页剩余条目、单条失败重试几次、两条之间的间隔 ——
+ * 这些不是「采什么」，而是「出错怎么办」，与区域开关无关，继续留在本类。</p>
  *
  * <p>典型用法：</p>
  * <pre>{@code
- * // 默认：每页 10 条，够跑通链路
- * taobao.searchPagesWithDetail("耳机", options);
+ * // 默认：只要核心区
+ * taobao.searchPagesWithDetail("洗碗海绵", options);
  *
- * // 全量 + 图文详情，容忍偶发失败重试一次
- * taobao.searchPagesWithDetail("耳机", options, TaobaoDetailOptions.builder()
- *         .maxPerPage(0)              // 0 = 本页不限
- *         .maxTotal(50)               // 但整轮最多 50 条
- *         .fetchDescImages(true)      // 单条 +6 秒
- *         .detailRetries(1)
+ * // 加参数信息与 20 条评价，不采图文详情
+ * taobao.searchPagesWithDetail("洗碗海绵", options, TaobaoDetailOptions.builder()
+ *         .fetchParams(true)
+ *         .fetchReviews(true)
+ *         .reviewLimit(20)
  *         .build());
  * }</pre>
  */
@@ -38,32 +52,42 @@ import lombok.Getter;
 public final class TaobaoDetailOptions {
 
     /**
-     * 每页默认补采详情的条数上限。
+     * 评价正文的默认条数：20 条够看出口碑走向，又不会让一次请求等太久。
      */
-    public static final int DEFAULT_MAX_PER_PAGE = 10;
+    public static final int DEFAULT_REVIEW_LIMIT = 20;
 
     /**
-     * 每页最多补多少条详情，小于等于 0 表示本页不限。
+     * 是否采集用户评价。
      *
-     * <p>与 {@link #maxTotal} 是两把锁：这一把管单页节奏，那一把管整轮总量。</p>
-     */
-    @Builder.Default
-    private final int maxPerPage = DEFAULT_MAX_PER_PAGE;
-
-    /**
-     * 整个分页任务最多补多少条详情，小于等于 0 表示不限。
-     *
-     * <p>跨页累计，用来给「20 页 × 每页 10 条 = 200 条」兜一个总闸。</p>
+     * <p>包括评价总数、好评率、评价标签与评价正文 —— 它们在页面上同属「用户评价」区域，
+     * 也只该由一个开关控制：只取总数不要正文、或只要标签不要总数，都是半块数据，
+     * 用它算出来的指标没人敢信。</p>
      */
     @Builder.Default
-    private final int maxTotal = 0;
+    private final boolean fetchReviews = false;
 
     /**
-     * 是否采集图文详情（描述页图片）。
+     * 评价正文最多采几条，小于等于 0 表示不限（采到页面能滚出来的全部）。
      *
-     * <p><b>批量采集默认关闭</b>：描述页要另开标签页并等渲染（{@code descRenderMillis} 默认 6 秒），
-     * 单条耗时从 9 秒涨到 15 秒以上。单条 {@code detail()} 仍按站点 {@code fetchDescImages} 配置走，
-     * 不受这里影响。</p>
+     * <p>只在 {@link #fetchReviews} 打开时生效。评价是滚动加载的，不限条数会一直往下滚，
+     * 单条详情可能变成几十秒。</p>
+     */
+    @Builder.Default
+    private final int reviewLimit = DEFAULT_REVIEW_LIMIT;
+
+    /**
+     * 是否采集参数信息页签（品牌、型号、操作系统、材质…）。
+     *
+     * <p>这块数据不在首屏 JSON 里，只能读页签的 DOM；页签未展开时需要先点一次。</p>
+     */
+    @Builder.Default
+    private final boolean fetchParams = false;
+
+    /**
+     * 是否采集图文详情（描述页长图）。
+     *
+     * <p><b>最贵的一项</b>：要另开标签页加载 {@code item.pcADescUrl}（独立应用），
+     * 再固定等 {@code descRenderMillis}（默认 6 秒）让懒加载的图写入 DOM。</p>
      */
     @Builder.Default
     private final boolean fetchDescImages = false;
@@ -71,9 +95,8 @@ public final class TaobaoDetailOptions {
     /**
      * 命中人机校验后，是否停止本页剩余条目的详情采集。
      *
-     * <p>默认 true。逐条采详情时每条都可能弹滑块，而人工等待是「每条等 90 秒」，
-     * 一页 44 条能把一次请求拖到几小时。命中即停、把原因写进结果，
-     * 人工解开后按 itemId 单独补采更可控。</p>
+     * <p>默认 true。人工等待是「每条等 90 秒」，一页 44 条能把一次请求拖到几小时。
+     * 命中即停、把原因写进结果，人工解开后按 itemId 单独补采更可控。</p>
      */
     @Builder.Default
     private final boolean stopOnChallenge = true;
@@ -81,9 +104,8 @@ public final class TaobaoDetailOptions {
     /**
      * 命中登录失效后，是否停止本页剩余条目的详情采集。
      *
-     * <p>默认 true。登录态失效时每条详情都会被重定向到登录页，
-     * 继续跑只是把同样的失败重复 44 次、每条白等一次导航。停下并标记
-     * {@code login-required}，由调用方更新 storageState 后重来。</p>
+     * <p>默认 true。登录态失效时每条详情都会被重定向到登录页，继续跑只是把同样的失败
+     * 重复 44 次。停下并标记 {@code login-required}，由调用方更新 storageState 后重来。</p>
      */
     @Builder.Default
     private final boolean stopOnLoginRequired = true;
@@ -108,7 +130,7 @@ public final class TaobaoDetailOptions {
     private static final TaobaoDetailOptions DEFAULTS = TaobaoDetailOptions.builder().build();
 
     /**
-     * 默认配置：每页 10 条、不限总量、不采图文详情、命中校验/登录即停、不重试。
+     * 默认配置：只采核心区，三个扩展开关全关，命中校验/登录即停，不重试。
      *
      * @return 默认配置
      */
@@ -117,26 +139,18 @@ public final class TaobaoDetailOptions {
     }
 
     /**
-     * 只要详情条数上限的便捷写法，其余取默认值。
+     * 打开全部三个扩展区域，其余取默认值。
      *
-     * @param maxPerPage 每页上限，0 表示不限
+     * <p>方便验证链路是否都能跑通；正式批量采集不建议直接用，单条耗时会到 20 秒级。</p>
+     *
      * @return 详情配置
      */
-    public static TaobaoDetailOptions perPage(int maxPerPage) {
-        return DEFAULTS.toBuilder().maxPerPage(maxPerPage).build();
-    }
-
-    /**
-     * 是否还有详情采集额度。
-     *
-     * @param filledInPage  本页已补条数
-     * @param filledInTotal 整个任务已补条数
-     * @return true 表示可以继续补
-     */
-    public boolean allowsMore(int filledInPage, int filledInTotal) {
-        boolean pageQuota = maxPerPage <= 0 || filledInPage < maxPerPage;
-        boolean totalQuota = maxTotal <= 0 || filledInTotal < maxTotal;
-        return pageQuota && totalQuota;
+    public static TaobaoDetailOptions all() {
+        return DEFAULTS.toBuilder()
+                .fetchReviews(true)
+                .fetchParams(true)
+                .fetchDescImages(true)
+                .build();
     }
 
     /**
@@ -146,5 +160,14 @@ public final class TaobaoDetailOptions {
      */
     public int maxAttemptsPerItem() {
         return Math.max(1, detailRetries + 1);
+    }
+
+    /**
+     * 是否需要为评价区做滚动加载。
+     *
+     * @return true 表示打开了评价采集且限定了条数或需要滚到底
+     */
+    public boolean needScroll() {
+        return fetchReviews;
     }
 }

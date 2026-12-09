@@ -4,11 +4,11 @@ import com.hzj.ecommerce.adapter.AbstractSiteAdapter;
 import com.hzj.ecommerce.core.taobao.detail.TaobaoDetailParser;
 import com.hzj.ecommerce.core.taobao.detail.TaobaoDetailScripts;
 import com.hzj.ecommerce.core.taobao.detector.TaobaoDetectors;
+import com.hzj.ecommerce.core.taobao.entity.TaobaoDetail;
+import com.hzj.ecommerce.core.taobao.entity.TaobaoItem;
+import com.hzj.ecommerce.core.taobao.entity.TaobaoItemWithDetail;
 import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
 import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
-import com.hzj.ecommerce.domain.entity.ProductDetail;
-import com.hzj.ecommerce.domain.entity.ProductItem;
-import com.hzj.ecommerce.domain.entity.ProductWithDetail;
 import com.hzj.playwright.core.detector.challenge.ChallengeDetector;
 import com.hzj.playwright.core.detector.challenge.ChallengeGuard;
 import com.hzj.playwright.core.detector.challenge.entity.ChallengeHit;
@@ -29,66 +29,46 @@ import org.slf4j.LoggerFactory;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 淘宝站点适配器：把淘宝搜索页 / 详情页翻译成统一商品模型 {@link ProductItem}。
+ * 淘宝站点适配器：把淘宝搜索页 / 详情页翻译成<b>淘宝自己的</b>模型
+ * （{@link TaobaoItem} / {@link TaobaoDetail} / {@link TaobaoItemWithDetail}）。
  *
  * <h2>只做适配，不做绕过</h2>
  * <ul>
  *     <li>验证码、滑块只识别不破解：命中后抛 {@code HumanChallengeException}；
- *         传 {@code PlaywrightTaskOptions.humanWait(...)} 时改为「通知 → 原地等人工 → 继续」，
- *         页面与上下文保持不变，人工解开的验证票据不会丢；</li>
+ *         传 {@code PlaywrightTaskOptions.humanWait(...)} 时改为「通知 → 原地等人工 → 继续」；</li>
  *     <li>登录态失效抛 {@link TaobaoLoginRequiredException}，提示人工登录并更新 storageState；</li>
  *     <li>翻页节奏由调用方控制，本类只按页码拼地址，不并发、不加速。</li>
  * </ul>
  *
- * <h2>使用方式</h2>
- * <pre>{@code
- * TaobaoSiteAdapter taobao = new TaobaoSiteAdapter(playwrightService);
+ * <h2>详情页按区域采集</h2>
+ * <p>核心区（标题、价格、店铺、规格、SKU、图集、视频）来自首屏内嵌 JSON，总是采；
+ * 评价 / 参数信息 / 图文详情属于三个扩展页签，由 {@link TaobaoDetailOptions} 的开关控制，
+ * 默认全关。代价与实现见各字段说明。</p>
  *
- * // 单页
- * List<ProductItem> page1 = taobao.search("耳机", 1);
- *
- * // 单页 + 人工接管：弹滑块时通知并等 90 秒，人工拖完继续采集
- * List<ProductItem> guarded = taobao.search("耳机", 1,
- *         PlaywrightTaskOptions.humanWait(Duration.ofSeconds(90), wecomNotifier));
- *
- * // 分页 + 单页重试 + 人工接管，失败时用结果里的断点续采
- * PaginationResult<ProductItem> result = taobao.searchPages("耳机",
- *         PlaywrightPageTaskOptions.builder()
- *                 .startPage(1).endPage(10)
- *                 .taskOptions(PlaywrightTaskOptions.humanWait(Duration.ofMinutes(2), wecomNotifier))
- *                 .build());
- * if (result.isIncomplete()) {
- *     save(result.getItems());          // 已采到的照样落库
- *     resumeFrom(result.nextStartPage());
- * }
- * }</pre>
- *
- * <h2>字段来源</h2>
- * <p>列表页优先读淘宝挂在商品节点上的 {@code data-*}（data-nid / data-title / data-price /
- * data-sales / data-nick / data-sellerLoc / data-category / data-pic），缺失时退回 href 里的
- * 商品 ID 与 title 属性，并把链接补全为 https 绝对地址。选择器与验证码特征集中在
- * {@link TaobaoSelectors}，改版时只改配置。</p>
- *
- * <p><b>上线前务必校准选择器</b>：先用 {@code snapshot(url)} 或
- * {@code extract(url, itemSelector)} 确认命中，再跑正式采集。淘宝列表页改版频繁，
- * 选择器失效时本类会显式抛错，而不是静默返回 0 条。</p>
+ * <p><b>上线前务必校准选择器</b>：先用 {@code snapshot(url)} 确认命中，再跑正式采集。
+ * 淘宝列表页改版频繁，选择器失效时本类会显式抛错，而不是静默返回 0 条。</p>
  */
 public class TaobaoSiteAdapter extends AbstractSiteAdapter {
 
     /**
-     * 站点短码，写入 {@code ProductItem.siteId}。
+     * 站点短码，写入 {@code siteId}。
      */
     public static final String SITE_ID = "taobao";
 
     /**
-     * 站点名称，写入 {@code ProductItem.siteName}。
+     * 站点名称，写入 {@code siteName}。
      */
     public static final String SITE_NAME = "淘宝";
 
@@ -135,8 +115,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * 自定义选择器与检测器列表。
      *
      * <p>列表顺序即执行顺序。{@code null} 表示按 {@link TaobaoSelectors} 里的站点特征构建
-     * 默认的两个（人机校验 + 验证码）；传空列表表示这个适配器不做任何检测，要几种校验就
-     * 自己实现几个塞进来。没有额外的配置开关，也不需要注册 Bean。</p>
+     * 默认的两个（人机校验 + 验证码）；传空列表表示这个适配器不做任何检测。</p>
      *
      * @param playwrightService  通用采集服务
      * @param selectors          站点选择器，为空时用 {@link TaobaoSelectors#defaults()}
@@ -165,7 +144,6 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 搜索地址：偏移量按「页码 - 1」乘以每页条数计算。
      */
-    @Override
     protected String searchUrl(String keyword, int pageNo) {
         String encoded = URLEncoder.encode(keyword == null ? "" : keyword, StandardCharsets.UTF_8)
                 .replace("+", "%20");
@@ -177,7 +155,9 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                 .replace("{page}", String.valueOf(safePage));
     }
 
-    @Override
+    /**
+     * 商品列表项选择器。
+     */
     protected String itemSelector() {
         return selectors.getItemSelector();
     }
@@ -189,23 +169,35 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 采集单页搜索结果，按任务选项选址与处理失败。
      *
-     * <p>选项里的 {@code cdp.endpoint} 决定这次接管哪台客户机的浏览器，
-     * 为空时会在建连前报错（{@code launchMode=CDP} 下它是必填的）。</p>
-     *
      * @param keyword     关键词
      * @param pageNo      页码，从 1 开始
      * @param taskOptions 任务选项，可为空（为空时失败直接抛出）
-     * @return 统一商品列表
+     * @return 本页商品
      */
     @Override
-    public List<ProductItem> search(String keyword, int pageNo, PlaywrightTaskOptions taskOptions) {
-        Function<PlaywrightPage, List<ProductItem>> action = page -> {
+    public List<TaobaoItem> search(String keyword, int pageNo, PlaywrightTaskOptions taskOptions) {
+        Function<PlaywrightPage, List<TaobaoItem>> action = page -> {
             page.open(searchUrl(keyword, pageNo));
             return parseCurrentPage(page, pageNo, taskOptions);
         };
         return taskOptions == null
                 ? playwrightService.execute(action)
                 : playwrightService.execute(taskOptions, action);
+    }
+
+    /**
+     * 采集单页搜索结果，不带任务选项：走静态配置、失败即抛出。
+     *
+     * <p>协变覆盖接口的默认方法 —— 拿到 {@code List<TaobaoItem>} 而不是 {@code List<?>}，
+     * 调用方不必再强转。</p>
+     *
+     * @param keyword 关键词
+     * @param pageNo  页码，从 1 开始
+     * @return 本页商品
+     */
+    @Override
+    public List<TaobaoItem> search(String keyword, int pageNo) {
+        return search(keyword, pageNo, null);
     }
 
     /**
@@ -220,10 +212,10 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * @return 采集结果与断点信息
      */
     @Override
-    public PaginationResult<ProductItem> searchPages(String keyword, PlaywrightPageTaskOptions options) {
+    public PaginationResult<TaobaoItem> searchPages(String keyword, PlaywrightPageTaskOptions options) {
         Set<String> seen = new HashSet<>();
         PlaywrightTaskOptions taskOptions = options == null ? null : options.getTaskOptions();
-        PaginationResult<ProductItem> result = playwrightService.paginate(options,
+        PaginationResult<TaobaoItem> result = playwrightService.paginate(options,
                 pageNo -> searchUrl(keyword, pageNo),
                 (page, pageNo) -> retainNew(parseCurrentPage(page, pageNo, taskOptions), seen));
         int rawTotal = result.getPages().stream()
@@ -236,67 +228,53 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     }
 
     /**
-     * 按起止页码分页采集，其余选项取默认值（页间隔 2 秒、空页停止、失败即中断）。
-     *
-     * @param keyword   关键词
-     * @param startPage 起始页（含）
-     * @param endPage   最终页（含）
-     * @return 采集结果与断点信息
-     */
-    @Override
-    public PaginationResult<ProductItem> searchPages(String keyword, int startPage, int endPage) {
-        return searchPages(keyword, PlaywrightPageTaskOptions.of(startPage, endPage));
-    }
-
-    /**
-     * 分页采集列表并逐项补采详情，范围取默认值（每页 10 条、不采图文详情）。
+     * 分页采集列表并逐项补采详情，详情配置取默认值（只采核心区）。
      *
      * @param keyword 关键词
      * @param options 分页选项，可为空（等价于只采第 1 页）
      * @return 带详情的采集结果与断点信息
      */
-    public PaginationResult<ProductWithDetail> searchPagesWithDetail(String keyword,
-                                                                     PlaywrightPageTaskOptions options) {
+    public PaginationResult<TaobaoItemWithDetail> searchPagesWithDetail(String keyword,
+                                                                        PlaywrightPageTaskOptions options) {
         return searchPagesWithDetail(keyword, options, TaobaoDetailOptions.defaults());
     }
 
     /**
      * 分页采集列表并逐项补采详情 —— 淘宝专属的增强方法，不在 {@code SiteAdapter} 契约里。
      *
-     * <p>与 {@link #searchPages} 的唯一差异是在<b>去重后</b>的列表上再跑一遍
-     * {@link #attachDetails}：翻页、断点、重试、空页停止全部沿用同一套骨架，
-     * 所以详情采失败<b>不会</b>让某一页变成失败页，也不会让断点往回推。</p>
+     * <p><b>列表里每个商品配一份详情，一条不多一条不少</b>：这就是方法本身的语义，
+     * 所以不再有「每页补 N 条」的限额。要少采，由调用方拿到结果后自己筛 ——
+     * 采一半再返回一半，看起来是成功，实际是静默丢数据。</p>
      *
-     * <p>细节说明：</p>
+     * <p>其余行为：</p>
      * <ul>
-     *     <li>详情复用<b>同一个页面</b>顺序导航，不新建 page —— 翻页本来靠地址而不是点击，
-     *         列表数据在离开前已解析成 {@link ProductItem}，导航走不会丢数据；</li>
-     *     <li>返回条数与本页列表条数一致：没补详情的条目保留 {@code detail == null}，
-     *         补失败的保留 {@code detailError}；</li>
-     *     <li>默认每页只补 10 条、不采图文详情，见 {@link TaobaoDetailOptions}。</li>
+     *     <li>详情复用<b>同一个页面</b>顺序导航，不新建 page —— 翻页本来就靠地址而不是点击，
+     *         列表数据在离开前已解析成对象，导航走不会丢数据；</li>
+     *     <li>详情采失败<b>不会</b>让某一页变成失败页：异常一律不外抛，只写进 {@code detailError}，
+     *         否则分页骨架会把 collector 异常当整页失败并重试，导致重复采列表页、断点回退；</li>
+     *     <li>采哪些区域由 {@link TaobaoDetailOptions} 决定，默认只采核心区。</li>
      * </ul>
      *
-     * @param keyword 关键词
-     * @param options 分页选项，可为空（等价于只采第 1 页）
+     * @param keyword       关键词
+     * @param options       分页选项，可为空（等价于只采第 1 页）
      * @param detailOptions 详情配置，为空时取默认值
      * @return 带详情的采集结果与断点信息
      */
-    public PaginationResult<ProductWithDetail> searchPagesWithDetail(String keyword,
-                                                                     PlaywrightPageTaskOptions options,
-                                                                     TaobaoDetailOptions detailOptions) {
+    public PaginationResult<TaobaoItemWithDetail> searchPagesWithDetail(String keyword,
+                                                                        PlaywrightPageTaskOptions options,
+                                                                        TaobaoDetailOptions detailOptions) {
         TaobaoDetailOptions effective = detailOptions == null
                 ? TaobaoDetailOptions.defaults()
                 : detailOptions;
         Set<String> seen = new HashSet<>();
         PlaywrightTaskOptions taskOptions = options == null ? null : options.getTaskOptions();
-        AtomicInteger filledTotal = new AtomicInteger();
-        PaginationResult<ProductWithDetail> result = playwrightService.paginate(options,
+        PaginationResult<TaobaoItemWithDetail> result = playwrightService.paginate(options,
                 pageNo -> searchUrl(keyword, pageNo),
                 (page, pageNo) -> attachDetails(page,
                         retainNew(parseCurrentPage(page, pageNo, taskOptions), seen),
-                        taskOptions, effective, filledTotal));
-        long detailRows = result.getItems().stream().filter(ProductWithDetail::hasDetail).count();
-        long failedRows = result.getItems().stream().filter(ProductWithDetail::detailFailed).count();
+                        taskOptions, effective));
+        long detailRows = result.getItems().stream().filter(TaobaoItemWithDetail::hasDetail).count();
+        long failedRows = result.getItems().stream().filter(TaobaoItemWithDetail::detailFailed).count();
         log.info("淘宝分页+详情完成: keyword={}, 列表 {} 条, 详情 {} 条, 失败 {} 条, 耗时 {} ms",
                 keyword, result.getItems().size(), detailRows, failedRows, result.getCostMillis());
         return result;
@@ -305,39 +283,35 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 对一页列表逐条补采详情。包内可见，便于用 Mock 页面做单测。
      *
-     * <p><b>三条硬约束：</b></p>
+     * <p>三条硬约束（与改造前一致，只是不再有额度）：</p>
      * <ol>
-     *     <li><b>异常一律不外抛</b>：分页骨架把 collector 的异常当作整页失败并重试，
-     *         详情失败若抛出去，会导致重复采列表页、断点回退。失败只写进 {@code detailError}；</li>
-     *     <li><b>返回条数与入参条数一致</b>：没采详情的条目也保留（{@code detail == null}），
-     *         否则调用方无法区分「这页只有 3 件」和「这页 10 件里补了 3 件」；</li>
-     *     <li><b>命中人机校验 / 登录失效默认停本页剩余条目</b>：逐条硬等人工会雪崩、
-     *         每条撞登录页只是重复白等，停掉后由调用方按 itemId 事后补采更可控。</li>
+     *     <li><b>异常一律不外抛</b>：分页骨架把 collector 的异常当作整页失败并重试；</li>
+     *     <li><b>返回条数与入参条数一致</b>：没有详情地址的条目也保留，避免调用方无法区分
+     *         「这页只有 3 件」和「这页 10 件里只采到 3 件」；</li>
+     *     <li><b>命中人机校验 / 登录失效默认停本页剩余条目</b>：逐条硬等人工会雪崩。</li>
      * </ol>
      *
      * @param page        当前页面（列表页已解析完毕，可安全导航走）
      * @param items       本页列表数据
      * @param taskOptions 任务选项，可为空
      * @param options     详情配置
-     * @param filledTotal 跨页累计的已补条数，由调用方持有
      * @return 与 {@code items} 等长的组合结果
      */
-    List<ProductWithDetail> attachDetails(PlaywrightPage page, List<ProductItem> items,
-                                          PlaywrightTaskOptions taskOptions,
-                                          TaobaoDetailOptions options, AtomicInteger filledTotal) {
-        List<ProductWithDetail> rows = new ArrayList<>(items.size());
-        int attemptedInPage = 0;
-        int successInPage = 0;
+    List<TaobaoItemWithDetail> attachDetails(PlaywrightPage page, List<TaobaoItem> items,
+                                             PlaywrightTaskOptions taskOptions,
+                                             TaobaoDetailOptions options) {
+        List<TaobaoItemWithDetail> rows = new ArrayList<>(items.size());
+        int attempted = 0;
+        int success = 0;
         boolean stopRest = false;
-        for (ProductItem item : items) {
-            ProductWithDetail row = new ProductWithDetail(item);
+        for (TaobaoItem item : items) {
+            TaobaoItemWithDetail row = new TaobaoItemWithDetail(item);
             rows.add(row);
             String url = item == null ? null : item.getUrl();
-            if (url == null || url.isBlank() || stopRest
-                    || !options.allowsMore(attemptedInPage, filledTotal.get())) {
+            if (url == null || url.isBlank() || stopRest) {
                 continue;
             }
-            if (attemptedInPage > 0 && !sleep(options.getIntervalMillis())) {
+            if (attempted > 0 && !sleep(options.getIntervalMillis())) {
                 Thread.currentThread().interrupt();
                 row.setDetailError("interrupted: 等待详情采集间隔时线程被中断");
                 stopRest = true;
@@ -349,18 +323,12 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
             } finally {
                 row.setDetailCostMillis(System.currentTimeMillis() - startedAt);
             }
-            // 额度按「尝试」计数：失败也占一次，否则一页全失败时会一路打到第 44 条
-            attemptedInPage++;
-            filledTotal.incrementAndGet();
+            attempted++;
             if (row.hasDetail()) {
-                successInPage++;
+                success++;
             }
         }
-        if (attemptedInPage < rows.size()) {
-            log.info("本页详情补采: 尝试 {}/{} 条，成功 {} 条（maxPerPage={}, maxTotal={}）",
-                    attemptedInPage, rows.size(), successInPage,
-                    options.getMaxPerPage(), options.getMaxTotal());
-        }
+        log.info("本页详情补采: 尝试 {} 条，成功 {} 条，列表共 {} 条", attempted, success, rows.size());
         return rows;
     }
 
@@ -370,7 +338,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * <p>三类失败的处置不同，这是本方法存在的理由：</p>
      * <ul>
      *     <li><b>登录失效</b>：后面每条都会重定向到登录页，重试无意义，按配置整体停；</li>
-     *     <li><b>人机校验</b>：人工等待是每条 90 秒，按配置整体停，人工解开后按 itemId 补采；</li>
+     *     <li><b>人机校验</b>：人工等待是每条 90 秒，按配置整体停，事后按 itemId 补采；</li>
      *     <li><b>其它异常</b>（{@code ERR_ABORTED}、瞬时白屏）：可重试，次数由
      *         {@link TaobaoDetailOptions#getDetailRetries()} 控制。</li>
      * </ul>
@@ -378,11 +346,11 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * @return true 表示本页剩余条目应跳过详情采集
      */
     private boolean collectOneDetail(PlaywrightPage page, String url, PlaywrightTaskOptions taskOptions,
-                                     TaobaoDetailOptions options, ProductWithDetail row) {
+                                     TaobaoDetailOptions options, TaobaoItemWithDetail row) {
         int attempts = 1;
         while (true) {
             try {
-                row.setDetail(fillDetail(page, url, taskOptions, options.isFetchDescImages()));
+                row.setDetail(fillDetail(page, url, taskOptions, options));
                 row.setDetailError(null);
                 return false;
             } catch (TaobaoLoginRequiredException e) {
@@ -443,13 +411,11 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 解析当前已打开的列表页（不在校验/登录拦截前等待人工）。
      *
-     * <p>包内可见，便于用 Mock 页面验证映射与字段来源；子类也可复用。</p>
-     *
      * @param page   已导航到列表页的页面
      * @param pageNo 当前页码
      * @return 本页商品；确实没有结果时返回空列表
      */
-    protected List<ProductItem> parseCurrentPage(PlaywrightPage page, int pageNo) {
+    protected List<TaobaoItem> parseCurrentPage(PlaywrightPage page, int pageNo) {
         return parseCurrentPage(page, pageNo, null);
     }
 
@@ -465,11 +431,11 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * @param taskOptions 任务选项，可为空（为空时命中校验直接抛异常）
      * @return 本页商品；确实没有结果时返回空列表
      */
-    protected List<ProductItem> parseCurrentPage(PlaywrightPage page, int pageNo,
-                                                 PlaywrightTaskOptions taskOptions) {
+    protected List<TaobaoItem> parseCurrentPage(PlaywrightPage page, int pageNo,
+                                                PlaywrightTaskOptions taskOptions) {
         assertHumanGate(page, taskOptions);
         List<ExtractedElement> elements = waitItems(page, taskOptions);
-        List<ProductItem> items = mapElements(page, elements, pageNo);
+        List<TaobaoItem> items = mapElements(page, elements, pageNo);
         if (items.isEmpty() && !isEmptyResultPage(page)) {
             throw selectorFailure(page);
         }
@@ -483,7 +449,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * 卡片自身已没有 data-* 商品字段。结构化结果为空（例如业务侧换回了老版页面）
      * 时自动回退到旧的逐属性映射。</p>
      */
-    private List<ProductItem> mapElements(PlaywrightPage page, List<ExtractedElement> elements, int pageNo) {
+    private List<TaobaoItem> mapElements(PlaywrightPage page, List<ExtractedElement> elements, int pageNo) {
         List<Map<String, String>> rows = List.of();
         if (page != null && !elements.isEmpty()) {
             List<Map<String, String>> nested = page.extractNested(
@@ -492,10 +458,10 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                 rows = nested;
             }
         }
-        List<ProductItem> items = new ArrayList<>();
+        List<TaobaoItem> items = new ArrayList<>();
         if (!rows.isEmpty()) {
             for (Map<String, String> row : rows) {
-                ProductItem item = mapCard(row);
+                TaobaoItem item = mapCard(row);
                 if (item == null) {
                     continue;
                 }
@@ -509,7 +475,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
             }
         }
         for (ExtractedElement element : elements) {
-            ProductItem item = mapItem(element);
+            TaobaoItem item = mapItem(element);
             if (item == null) {
                 continue;
             }
@@ -522,12 +488,12 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     }
 
     /**
-     * 把一行结构化字段映射为统一商品模型（新版淘宝卡片）。
+     * 把一行结构化字段映射为商品模型（新版淘宝卡片）。
      *
      * <p>字段来自 {@code PlaywrightPage.extractNested}：普通 key 是子节点文本，
      * {@code 字段@属性} 是子节点属性，{@code @id/@href} 是卡片自身属性。</p>
      */
-    protected ProductItem mapCard(Map<String, String> row) {
+    protected TaobaoItem mapCard(Map<String, String> row) {
         if (row == null || row.isEmpty()) {
             return null;
         }
@@ -549,7 +515,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
         String image = firstNotBlank(row.get("image@src"), row.get("image"));
         String shop = firstNotBlank(row.get("shop"), row.get("shop@title"));
 
-        ProductItem item = ProductItem.builder()
+        TaobaoItem item = TaobaoItem.builder()
                 .itemId(itemId)
                 .title(normalizeSpace(title))
                 .url(url)
@@ -590,7 +556,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 从结构化行里的徽标 / 店铺等文案补充标签。
      */
-    private void collectTagsFromRow(Map<String, String> row, ProductItem item) {
+    private void collectTagsFromRow(Map<String, String> row, TaobaoItem item) {
         StringBuilder source = new StringBuilder();
         for (String value : row.values()) {
             if (value != null) {
@@ -605,10 +571,9 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     }
 
     /**
-     * 把列表项元素映射为统一商品模型（老版页面属性结构）。
+     * 把列表项元素映射为商品模型（老版页面属性结构）。
      */
-    @Override
-    protected ProductItem mapItem(ExtractedElement element) {
+    protected TaobaoItem mapItem(ExtractedElement element) {
         if (element == null) {
             return null;
         }
@@ -623,7 +588,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
         String priceText = attr(element, "data-price");
         String salesText = attr(element, "data-sales");
 
-        ProductItem item = ProductItem.builder()
+        TaobaoItem item = TaobaoItem.builder()
                 .itemId(itemId)
                 .title(title)
                 .url(url)
@@ -647,27 +612,45 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     // ------------------------------------------------------------------
 
     /**
-     * 采集商品详情，按任务选项选址与处理失败。
+     * 采集商品详情，不带任务选项：走静态配置、失败即抛出，详情区域取默认值（只采核心区）。
      *
-     * <p>分四段采集，优先级从稳定到易变：</p>
-     * <ol>
-     *     <li><b>内嵌数据</b>：首屏 HTML 里的 JSON，SKU 组合、价格库存、规格维度、
-     *         评价数量、店铺评分都在这里，字段名稳定，是主要来源；</li>
-     *     <li><b>DOM 兜底</b>：内嵌数据缺失（老版页面 / 被拦到中间页）时，用选择器取
-     *         标题、价格、店铺、主图；</li>
-     *     <li><b>参数信息</b>：这类数据不在内嵌 JSON 里，只能读「参数信息」页签的 DOM；</li>
-     *     <li><b>图文详情</b>：需要另开标签页加载描述应用，耗时最长，可配置关闭。</li>
-     * </ol>
+     * <p>协变覆盖接口的默认方法，持有具体适配器时直接拿到 {@link TaobaoDetail}。</p>
+     *
+     * @param url 商品详情页地址
+     * @return 商品详情
+     */
+    @Override
+    public TaobaoDetail detail(String url) {
+        return detail(url, null, TaobaoDetailOptions.defaults());
+    }
+
+    /**
+     * 采集商品详情，按任务选项选址，详情区域取默认值（只采核心区）。
      *
      * @param url         商品详情页地址
      * @param taskOptions 任务选项，可为空
      * @return 商品详情
      */
     @Override
-    public ProductDetail detail(String url, PlaywrightTaskOptions taskOptions) {
-        // 单条采集沿用站点配置：descImages 跟随 selectors，行为与改造前一致
-        Function<PlaywrightPage, ProductDetail> action =
-                page -> fillDetail(page, url, taskOptions, selectors.isFetchDescImages());
+    public TaobaoDetail detail(String url, PlaywrightTaskOptions taskOptions) {
+        return detail(url, taskOptions, TaobaoDetailOptions.defaults());
+    }
+
+    /**
+     * 采集商品详情，指定要采哪些扩展区域。
+     *
+     * @param url          商品详情页地址
+     * @param taskOptions  任务选项，可为空
+     * @param detailOptions 详情配置，为空时取默认值
+     * @return 商品详情
+     */
+    public TaobaoDetail detail(String url, PlaywrightTaskOptions taskOptions,
+                               TaobaoDetailOptions detailOptions) {
+        TaobaoDetailOptions effective = detailOptions == null
+                ? TaobaoDetailOptions.defaults()
+                : detailOptions;
+        Function<PlaywrightPage, TaobaoDetail> action =
+                page -> fillDetail(page, url, taskOptions, effective);
         return taskOptions == null
                 ? playwrightService.execute(action)
                 : playwrightService.execute(taskOptions, action);
@@ -676,39 +659,45 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 在调用方持有的页面上打开详情页并采集 —— 单条采集与批量补采共用这一段。
      *
-     * <p>抽出来的目的只是复用：{@code detail()} 负责建页面，批量补采复用分页页面的那个 page，
-     * 解析逻辑必须完全一致，否则「列表里补的详情」和「单独查的详情」会给出不同结果。</p>
+     * <p>解析逻辑必须完全一致，否则「列表里补的详情」和「单独查的详情」会给出不同结果。</p>
      *
-     * @param page            调用方持有的页面（会被导航到详情页）
-     * @param url             详情页地址
-     * @param taskOptions     任务选项，可为空
-     * @param fetchDescImages 是否采集图文详情（描述页图片，另开标签页 + 等渲染）
+     * <h2>采集顺序是有讲究的</h2>
+     * <ol>
+     *     <li>核心区先采：内嵌 JSON 一进来就有，后面的动作再失败也不影响它；</li>
+     *     <li>参数信息（便宜）：点页签 + 读表，只滚动一小段；</li>
+     *     <li>评价（贵）：要反复滚动加载，会把页面滚到很下面；</li>
+     *     <li>图文详情（最贵）：另开标签页，放到最后，前面都失败也轮不到它拖时间。</li>
+     * </ol>
+     *
+     * @param page        调用方持有的页面（会被导航到详情页）
+     * @param url         详情页地址
+     * @param taskOptions 任务选项，可为空
+     * @param options     详情配置
      * @return 商品详情
      */
-    private ProductDetail fillDetail(PlaywrightPage page, String url, PlaywrightTaskOptions taskOptions,
-                                     boolean fetchDescImages) {
+    private TaobaoDetail fillDetail(PlaywrightPage page, String url, PlaywrightTaskOptions taskOptions,
+                                    TaobaoDetailOptions options) {
         page.open(url);
         // 详情页同样要遵守任务级人工接管选项，否则带 humanWait 的调用仍会在滑块前直接失败
         assertHumanGate(page, taskOptions);
-        ProductDetail detail = new ProductDetail();
-        applySource(detail, null);
+
+        TaobaoDetail detail = new TaobaoDetail();
+        applySource(detail);
         detail.setUrl(page.url());
         detail.setItemId(itemIdFromUrl(page.url()));
 
         TaobaoDetailParser.Parsed parsed = TaobaoDetailParser.enrich(
-                jsString(page, TaobaoDetailScripts.EXTRACT_DATA), detail);
+                jsString(page, TaobaoDetailScripts.EXTRACT_DATA), detail, options.isFetchReviews());
 
         fillFromDom(page, detail);
 
-        TaobaoDetailParser.fillAttributes(
-                jsString(page, TaobaoDetailScripts.EXTRACT_PARAMS), detail);
-
-        if (detail.getReviewCountText() == null) {
-            TaobaoDetailParser.fillReviewHead(
-                    jsString(page, TaobaoDetailScripts.EXTRACT_REVIEW_HEAD), detail);
+        if (options.isFetchParams()) {
+            collectParams(page, detail);
         }
-
-        if (fetchDescImages && parsed.descUrl() != null) {
+        if (options.isFetchReviews()) {
+            collectReviews(page, detail, options.getReviewLimit());
+        }
+        if (options.isFetchDescImages() && parsed.descUrl() != null) {
             detail.setDescImages(loadDescImages(page, parsed.descUrl()));
         }
         return detail;
@@ -720,7 +709,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * <p>刻意只补 null，不覆盖。内嵌数据里的价格带「起」字、图集带色卡对照，
      * 与页面展示顺序一致；DOM 取值受渲染时序影响更大，两者冲突时以内嵌数据为准。</p>
      */
-    private void fillFromDom(PlaywrightPage page, ProductDetail detail) {
+    private void fillFromDom(PlaywrightPage page, TaobaoDetail detail) {
         if (detail.getTitle() == null) {
             String title = firstText(page, selectors.getDetailTitleSelector());
             detail.setTitle(title != null ? title : trimToNull(page.title()));
@@ -737,6 +726,62 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     }
 
     /**
+     * 采集「参数信息」页签。
+     *
+     * <p>先直接抽一次：有些入口进详情页时页签是默认展开的，这时不必点。
+     * 抽不到才去点页签 —— 因为点一次会把页面滚走，而滚动本身可能触发懒加载，
+     * 对评价采集不是坏事，但对「只要参数」的场景是纯粹的额外开销。</p>
+     */
+    private void collectParams(PlaywrightPage page, TaobaoDetail detail) {
+        int added = TaobaoDetailParser.fillParams(jsString(page, TaobaoDetailScripts.EXTRACT_PARAMS), detail);
+        if (added > 0) {
+            log.info("参数信息采集完成: {} 条", added);
+            return;
+        }
+        Boolean clicked = jsBoolean(page, TaobaoDetailScripts.OPEN_PARAMS_TAB);
+        if (!Boolean.TRUE.equals(clicked)) {
+            log.info("参数信息为空且未找到页签入口，跳过");
+            return;
+        }
+        sleepQuietly(selectors.getParamTabWaitMillis());
+        added = TaobaoDetailParser.fillParams(jsString(page, TaobaoDetailScripts.EXTRACT_PARAMS), detail);
+        log.info("参数信息采集完成（点开页签后）: {} 条", added);
+    }
+
+    /**
+     * 采集「用户评价」页签：概要是兜底补的，正文由脚本滚动加载。
+     *
+     * <p>概要在内嵌数据里通常已有（{@code rateVO}），这里只在缺失时用 DOM 兜底 ——
+     * 两处都填会掩盖「到底哪个来源生效」的问题。</p>
+     */
+    private void collectReviews(PlaywrightPage page, TaobaoDetail detail, int limit) {
+        if (detail.getReviewSummary() == null) {
+            TaobaoDetailParser.fillReviewHead(jsString(page, TaobaoDetailScripts.EXTRACT_REVIEW_HEAD), detail);
+        }
+        try {
+            if (selectors.isOpenReviewTab()) {
+                jsBoolean(page, TaobaoDetailScripts.OPEN_REVIEW_TAB);
+            }
+            sleepQuietly(selectors.getReviewWaitMillis());
+            String script = TaobaoDetailScripts.EXTRACT_REVIEWS
+                    .replace(TaobaoDetailScripts.REVIEW_LIMIT_PLACEHOLDER, String.valueOf(limit));
+            Object value = page.js(script);
+            List<TaobaoDetail.Review> reviews =
+                    TaobaoDetailParser.parseReviews(value == null ? null : String.valueOf(value));
+            if (!reviews.isEmpty()) {
+                detail.setReviews(reviews);
+            }
+            if (detail.getReviewSummary() == null) {
+                TaobaoDetailParser.fillReviewHead(jsString(page, TaobaoDetailScripts.EXTRACT_REVIEW_HEAD), detail);
+            }
+            log.info("评价采集完成: {} 条（limit={}）", reviews.size(), limit);
+        } catch (RuntimeException e) {
+            // 评价是扩展信息，采不到不该影响核心字段；脚本里已含滚动等待，这里不再重试
+            log.warn("评价采集失败，已跳过: {}", e.getMessage());
+        }
+    }
+
+    /**
      * 执行返回字符串的 JS，失败时降级为 null。
      *
      * <p>详情采集是多段拼起来的，单段脚本报错（页面改版、元素不存在）不应该让
@@ -749,6 +794,34 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
         } catch (RuntimeException e) {
             log.warn("详情采集脚本执行失败，已跳过该段: {}", e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * 执行返回布尔值的 JS，失败或返回非布尔时给 null。
+     */
+    private Boolean jsBoolean(PlaywrightPage page, String expression) {
+        try {
+            Object value = page.js(expression);
+            return value instanceof Boolean flag ? flag : null;
+        } catch (RuntimeException e) {
+            log.debug("详情页辅助脚本执行失败，已跳过: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 等待若干毫秒，中断时恢复标志但不打断主流程。
+     */
+    private void sleepQuietly(long millis) {
+        if (millis <= 0) {
+            return;
+        }
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.warn("等待页面渲染时线程被中断");
         }
     }
 
@@ -795,9 +868,6 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
 
     /**
      * 按顺序跑一遍站点自己的检测器，命中即返回。
-     *
-     * <p>没有管理器参与：列表是构造时定下来的，顺序就是调用顺序。要多加一种校验形态，
-     * 往列表里加一个实现即可，不需要注册 Bean，也不需要容器配合。</p>
      *
      * @param page 页面
      * @return 首个命中；全部未命中返回 {@code null}
@@ -917,8 +987,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * 等待列表项出现；等不到时先复查人机校验，再按空页处理。
      *
      * <p>淘宝的风控弹层经常「先弹层后渲染列表」：列表元素始终不出现，
-     * 但页面里已有滑块 iframe。这里在等待超时后补一次校验判定，
-     * 命中且允许人工接管时暂停等待，人工解决后再等一次列表。</p>
+     * 但页面里已有滑块 iframe。这里在等待超时后补一次校验判定。</p>
      *
      * @param page    页面
      * @param options 任务选项，可为空
@@ -957,13 +1026,6 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
 
     /**
      * 构建「选择器失效」异常，并附上页面诊断信息。
-     *
-     * <p>淘宝拦到风控时既没有商品也没有空结果标记，为避免把拦截误报成选择器问题，
-     * 这里把标题、地址、frame 地址、iframe src、正文片段都带进异常信息，
-     * 一眼就能看出页面到底是什么。</p>
-     *
-     * @param page 页面
-     * @return 待抛出的异常
      */
     private PlaywrightStarterException selectorFailure(PlaywrightPage page) {
         return new PlaywrightStarterException("淘宝列表页未匹配到商品元素，选择器可能已失效: "
@@ -972,9 +1034,6 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
 
     /**
      * 页面诊断：把定位问题所需的最小信息拼成一行。
-     *
-     * @param page 页面
-     * @return 诊断文本，永不为 null
      */
     protected String describePage(PlaywrightPage page) {
         StringBuilder sb = new StringBuilder("页面诊断: url=");
@@ -1110,12 +1169,12 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 只保留本页新出现的商品，跨页重复的直接丢弃。
      */
-    private List<ProductItem> retainNew(List<ProductItem> items, Set<String> seen) {
+    private List<TaobaoItem> retainNew(List<TaobaoItem> items, Set<String> seen) {
         if (items.isEmpty()) {
             return items;
         }
-        List<ProductItem> fresh = new ArrayList<>(items.size());
-        for (ProductItem item : items) {
+        List<TaobaoItem> fresh = new ArrayList<>(items.size());
+        for (TaobaoItem item : items) {
             if (seen.add(item.dedupeKey())) {
                 fresh.add(item);
             }
@@ -1126,7 +1185,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 按商品标签关键词补充 tags。
      */
-    private void collectTags(ExtractedElement element, ProductItem item) {
+    private void collectTags(ExtractedElement element, TaobaoItem item) {
         String source = (element.getText() == null ? "" : element.getText())
                 + (element.getHtml() == null ? "" : element.getHtml());
         addTagIfContains(item, source, "包邮", "包邮");
@@ -1135,7 +1194,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
         addTagIfContains(item, source, "旗舰店", "旗舰店");
     }
 
-    private void addTagIfContains(ProductItem item, String source, String keyword, String tag) {
+    private void addTagIfContains(TaobaoItem item, String source, String keyword, String tag) {
         if (source.toLowerCase(Locale.ROOT).contains(keyword.toLowerCase(Locale.ROOT))
                 && !item.getTags().contains(tag)) {
             item.getTags().add(tag);
@@ -1223,6 +1282,30 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     }
 
     /**
+     * 补齐列表项来源信息：站点标识、站点名称、页码、采集时间。
+     *
+     * @param item   列表项
+     * @param pageNo 页码
+     */
+    private void applySource(TaobaoItem item, Integer pageNo) {
+        item.setSiteId(siteId());
+        item.setSiteName(siteName());
+        item.setPageNo(pageNo);
+        item.setCrawledAt(System.currentTimeMillis());
+    }
+
+    /**
+     * 补齐详情来源信息：站点标识、站点名称、采集时间。
+     *
+     * @param detail 详情
+     */
+    private void applySource(TaobaoDetail detail) {
+        detail.setSiteId(siteId());
+        detail.setSiteName(siteName());
+        detail.setCrawledAt(System.currentTimeMillis());
+    }
+
+    /**
      * 返回第一个非空白字符串，全部为空时返回 null。
      */
     private static String firstNotBlank(String... values) {
@@ -1244,6 +1327,4 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
         int index = url.indexOf('?');
         return index < 0 ? url : url.substring(0, index);
     }
-
-
 }

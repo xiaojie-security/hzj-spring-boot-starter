@@ -110,15 +110,6 @@ public class TaobaoSelectors {
     private String detailImageSelector = "img[class*=mainPic--], #J_ImgBooth, .tb-booth img, .main-img img";
 
     /**
-     * 是否采集图文详情图片（详情页「图文详情」页签里的长图）。
-     *
-     * <p>默认开启，因为这是「看图复刻」的主要素材。但它需要另开一个标签页加载
-     * {@code item.pcADescUrl}（一个独立应用），单次多花几秒；只要价格库存不要素材时，
-     * 把它设为 {@code false} 可显著缩短单商品耗时。</p>
-     */
-    private boolean fetchDescImages = true;
-
-    /**
      * 图文详情页的加载超时（毫秒）。
      *
      * <p>比普通页面给得宽：描述页图片多、常走 CDN，跨公网隧道下容易超过默认 30 秒。</p>
@@ -132,6 +123,29 @@ public class TaobaoSelectors {
      * 实测等 6 秒能拿到 60+ 张，等太短会只拿到首屏几张。宁可多等，也不要拿到残缺图集。</p>
      */
     private long descRenderMillis = 6000;
+
+    /**
+     * 点开「参数信息」页签后等待表格渲染的时间（毫秒）。
+     *
+     * <p>页签是点开后才去拉数据的，点击返回时 DOM 里还只有骨架；等太短会读到空表，
+     * 表现和「这个商品没参数」完全一样，很难发现。</p>
+     */
+    private long paramTabWaitMillis = 1200;
+
+    /**
+     * 评价区每次滚动后额外等待加载的时间（毫秒）。
+     *
+     * <p>滚动加载的实际等待由 {@code extract-reviews.js} 内部的 PAUSE 控制，
+     * 这里是脚本跑完后的兜底等待，留给「最后一屏图片/头像还在加载」的情况。</p>
+     */
+    private long reviewWaitMillis = 800;
+
+    /**
+     * 是否在采集评价前先点开「用户评价」页签（毫秒级操作，默认 true）。
+     *
+     * <p>有些入口进详情页时评价区是折叠的，不点开则 DOM 里只有标题没有列表。</p>
+     */
+    private boolean openReviewTab = true;
 
     /**
      * 人机校验（滑块 / 风控弹窗）容器选择器，命中任意一个即判定为人机校验。

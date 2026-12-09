@@ -2,7 +2,7 @@ package com.hzj.ecommerce.core.taobao.detail;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.hzj.ecommerce.domain.entity.ProductDetail;
+import com.hzj.ecommerce.core.taobao.entity.TaobaoDetail;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -15,8 +15,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 淘宝 / 天猫详情页内嵌数据的解析器：把 {@link TaobaoDetailScripts#EXTRACT_DATA} 取到的
- * JSON 映射成 {@link ProductDetail}。
+ * 淘宝 / 天猫详情页数据的解析器：把 {@link TaobaoDetailScripts} 取到的 JSON
+ * 映射成 {@link TaobaoDetail}。
  *
  * <p>纯静态、无状态、不需要浏览器，可以直接拿一段真实 JSON 写单测——
  * 这是把「抽取」和「映射」拆开的全部意义。</p>
@@ -33,9 +33,14 @@ import java.util.regex.Pattern;
  *     <tr><td>{@code seller}</td><td>shopName / shopId / shopUrl / shopScores</td></tr>
  *     <tr><td>{@code skuBase.props}</td><td>specDimensions（颜色、容量等维度与可选值）</td></tr>
  *     <tr><td>{@code skuBase.skus} + {@code skuCore.sku2info}</td><td>skus（组合、价格、库存）</td></tr>
- *     <tr><td>{@code componentsVO.rateVO}</td><td>reviewCount / favorableRate / reviewTags</td></tr>
+ *     <tr><td>{@code componentsVO.rateVO}</td><td>reviewSummary（总数 / 好评率 / 标签）</td></tr>
  *     <tr><td>{@code componentsVO.deliveryVO}</td><td>freight / location</td></tr>
  * </table>
+ *
+ * <h2>开关与解析的关系</h2>
+ * <p>{@code rateVO} 虽然在同一个 JSON 里，但它属于「用户评价」区域，因此
+ * {@link #enrich(String, TaobaoDetail, boolean)} 用一个布尔参数控制解不解析 ——
+ * 传 false 时 {@code reviewSummary} 保持 null，与「这个商品没有评价」区分得开。</p>
  */
 public final class TaobaoDetailParser {
 
@@ -70,16 +75,28 @@ public final class TaobaoDetailParser {
     }
 
     /**
-     * 把内嵌数据解析进详情模型。
-     *
-     * <p>只<b>补充</b>不覆盖：调用方已经从 DOM 拿到的字段（标题、价格）优先保留，
-     * 这里只填 null。原因是 DOM 展示价才是用户看到的实时价，内嵌数据可能带缓存。</p>
+     * 把内嵌数据解析进详情模型（不含评价区）。
      *
      * @param rootJson 内嵌数据 JSON，可为空
      * @param detail   待填充的详情模型
      * @return 解析结果
      */
-    public static Parsed enrich(String rootJson, ProductDetail detail) {
+    public static Parsed enrich(String rootJson, TaobaoDetail detail) {
+        return enrich(rootJson, detail, false);
+    }
+
+    /**
+     * 把内嵌数据解析进详情模型。
+     *
+     * <p>只<b>补充</b>不覆盖：调用方已经从 DOM 拿到的字段（标题、价格）优先保留，
+     * 这里只填 null。原因是 DOM 展示价才是用户看到的实时价，内嵌数据可能带缓存。</p>
+     *
+     * @param rootJson       内嵌数据 JSON，可为空
+     * @param detail         待填充的详情模型
+     * @param includeReviews 是否解析评价概要（对应 {@code TaobaoDetailOptions.fetchReviews}）
+     * @return 解析结果
+     */
+    public static Parsed enrich(String rootJson, TaobaoDetail detail, boolean includeReviews) {
         if (detail == null) {
             return Parsed.missing();
         }
@@ -95,7 +112,9 @@ public final class TaobaoDetailParser {
         Map<String, String> valueNames = fillSpecDimensions(skuBase.path("props"), detail);
         fillSkus(skuBase.path("skus"), sku2info, valueNames, detail);
 
-        fillRate(res.path("componentsVO").path("rateVO"), detail);
+        if (includeReviews) {
+            fillReviewSummary(res.path("componentsVO").path("rateVO"), detail);
+        }
         fillDelivery(res.path("componentsVO").path("deliveryVO"), detail);
         fillSubTitle(res.path("componentsVO").path("titleVO"), detail);
 
@@ -124,6 +143,43 @@ public final class TaobaoDetailParser {
     }
 
     /**
+     * 解析评价正文 JSON（{@link TaobaoDetailScripts#EXTRACT_REVIEWS} 的返回）。
+     *
+     * <p>解析失败返回空列表：评价是扩展信息，脚本结构变了不该让整次详情采集失败。</p>
+     *
+     * @param json JSON 字符串，可为空
+     * @return 评价列表，不为 null
+     */
+    public static List<TaobaoDetail.Review> parseReviews(String json) {
+        List<TaobaoDetail.Review> reviews = new ArrayList<>();
+        if (json == null || json.isBlank() || "null".equals(json)) {
+            return reviews;
+        }
+        try {
+            JsonNode array = MAPPER.readTree(json);
+            if (!array.isArray()) {
+                return reviews;
+            }
+            for (JsonNode node : array) {
+                String content = text(node, "content");
+                if (content == null) {
+                    continue;
+                }
+                reviews.add(TaobaoDetail.Review.builder()
+                        .nick(text(node, "nick"))
+                        .date(text(node, "date"))
+                        .content(content)
+                        .spec(text(node, "spec"))
+                        .likes(text(node, "likes"))
+                        .build());
+            }
+        } catch (IOException e) {
+            // 结构不符时按「没采到评价」处理，不影响核心字段
+        }
+        return reviews;
+    }
+
+    /**
      * 在整棵 JSON 里定位详情数据节点：同时含 {@code skuBase} 与 {@code skuCore} 才算命中。
      *
      * @param rootJson JSON 字符串
@@ -141,7 +197,7 @@ public final class TaobaoDetailParser {
     }
 
     /**
-     * 解析 DOM 兜底取到的评价头部 JSON。
+     * 解析 DOM 兜底取到的评价头部 JSON，写入 {@link TaobaoDetail#getReviewSummary()}。
      *
      * <p>只有内嵌数据缺失（{@code rateVO} 为空）时才调用，因此单独暴露：
      * 两个来源优先级不同，混在一个方法里会让「到底以谁为准」变得不可见。</p>
@@ -149,19 +205,28 @@ public final class TaobaoDetailParser {
      * @param headJson {@link TaobaoDetailScripts#EXTRACT_REVIEW_HEAD} 的返回
      * @param detail   待填充的详情模型
      */
-    public static void fillReviewHead(String headJson, ProductDetail detail) {
+    public static void fillReviewHead(String headJson, TaobaoDetail detail) {
         if (detail == null || headJson == null || headJson.isBlank() || "null".equals(headJson)) {
             return;
         }
         try {
             JsonNode node = MAPPER.readTree(headJson);
-            if (detail.getReviewCountText() == null) {
-                String countText = text(node, "countText");
-                detail.setReviewCountText(countText);
-                detail.setReviewCount(count(countText));
+            String countText = text(node, "countText");
+            String favorableRate = text(node, "favorableRate");
+            if (countText == null && favorableRate == null) {
+                return;
             }
-            if (detail.getFavorableRate() == null) {
-                detail.setFavorableRate(text(node, "favorableRate"));
+            TaobaoDetail.ReviewSummary summary = detail.getReviewSummary();
+            if (summary == null) {
+                summary = TaobaoDetail.ReviewSummary.builder().build();
+                detail.setReviewSummary(summary);
+            }
+            if (summary.getTotalText() == null && countText != null) {
+                summary.setTotalText(countText);
+                summary.setTotal(count(countText));
+            }
+            if (summary.getFavorableRate() == null && favorableRate != null) {
+                summary.setFavorableRate(favorableRate);
             }
         } catch (IOException e) {
             // 兜底数据解析失败不影响主流程，保持未填充状态
@@ -169,13 +234,13 @@ public final class TaobaoDetailParser {
     }
 
     /**
-     * 解析参数表 JSON（{@code [[名, 值], ...]}）并写入规格参数。
+     * 解析参数表 JSON（{@code [[名, 值], ...]}）并写入 {@link TaobaoDetail#getParams()}。
      *
      * @param paramsJson {@link TaobaoDetailScripts#EXTRACT_PARAMS} 的返回
      * @param detail     待填充的详情模型
      * @return 写入条数
      */
-    public static int fillAttributes(String paramsJson, ProductDetail detail) {
+    public static int fillParams(String paramsJson, TaobaoDetail detail) {
         if (detail == null || paramsJson == null || paramsJson.isBlank() || "null".equals(paramsJson)) {
             return 0;
         }
@@ -184,14 +249,13 @@ public final class TaobaoDetailParser {
             if (!array.isArray()) {
                 return 0;
             }
-            int before = detail.getAttributes() == null ? 0 : detail.getAttributes().size();
+            int before = detail.paramCount();
             for (JsonNode pair : array) {
                 if (pair.isArray() && pair.size() >= 2) {
-                    detail.putAttribute(pair.get(0).asText(), pair.get(1).asText());
+                    detail.putParam(pair.get(0).asText(), pair.get(1).asText());
                 }
             }
-            int after = detail.getAttributes() == null ? 0 : detail.getAttributes().size();
-            return after - before;
+            return detail.paramCount() - before;
         } catch (IOException e) {
             return 0;
         }
@@ -217,7 +281,7 @@ public final class TaobaoDetailParser {
         return null;
     }
 
-    private static void fillItem(JsonNode item, ProductDetail detail) {
+    private static void fillItem(JsonNode item, TaobaoDetail detail) {
         if (item.isMissingNode() || item.isNull()) {
             return;
         }
@@ -237,7 +301,7 @@ public final class TaobaoDetailParser {
         }
     }
 
-    private static void fillSeller(JsonNode seller, ProductDetail detail) {
+    private static void fillSeller(JsonNode seller, TaobaoDetail detail) {
         if (seller.isMissingNode() || seller.isNull()) {
             return;
         }
@@ -249,13 +313,13 @@ public final class TaobaoDetailParser {
 
         JsonNode evaluates = seller.path("evaluates");
         if (evaluates.isArray() && detail.getShopScores().isEmpty()) {
-            List<ProductDetail.ShopScore> scores = new ArrayList<>(evaluates.size());
+            List<TaobaoDetail.ShopScore> scores = new ArrayList<>(evaluates.size());
             for (JsonNode node : evaluates) {
                 String title = text(node, "title");
                 if (title == null) {
                     continue;
                 }
-                scores.add(ProductDetail.ShopScore.builder()
+                scores.add(TaobaoDetail.ShopScore.builder()
                         .title(title)
                         .score(trim(text(node, "score")))
                         .level(text(node, "levelText"))
@@ -268,23 +332,23 @@ public final class TaobaoDetailParser {
     /**
      * 写入规格维度，同时返回「pid:vid → 值名」索引，供 SKU 拼规格用。
      */
-    private static Map<String, String> fillSpecDimensions(JsonNode props, ProductDetail detail) {
+    private static Map<String, String> fillSpecDimensions(JsonNode props, TaobaoDetail detail) {
         Map<String, String> valueNames = new LinkedHashMap<>();
         if (!props.isArray()) {
             return valueNames;
         }
-        List<ProductDetail.SpecDimension> dimensions = new ArrayList<>(props.size());
+        List<TaobaoDetail.SpecDimension> dimensions = new ArrayList<>(props.size());
         for (JsonNode prop : props) {
             String pid = text(prop, "pid");
             String name = text(prop, "name");
-            List<ProductDetail.SpecValue> values = new ArrayList<>();
+            List<TaobaoDetail.SpecValue> values = new ArrayList<>();
             for (JsonNode value : prop.path("values")) {
                 String vid = text(value, "vid");
                 String valueName = text(value, "name");
                 if (vid == null || valueName == null) {
                     continue;
                 }
-                values.add(ProductDetail.SpecValue.builder()
+                values.add(TaobaoDetail.SpecValue.builder()
                         .vid(vid)
                         .name(valueName)
                         .image(absoluteUrl(text(value, "image")))
@@ -293,7 +357,7 @@ public final class TaobaoDetailParser {
                     valueNames.put(pid + ":" + vid, valueName);
                 }
             }
-            dimensions.add(ProductDetail.SpecDimension.builder()
+            dimensions.add(TaobaoDetail.SpecDimension.builder()
                     .pid(pid)
                     .name(name)
                     .values(values)
@@ -312,11 +376,11 @@ public final class TaobaoDetailParser {
      * 关联——两张表分开是淘宝自己的结构，少关联一次就只有规格没有价格。</p>
      */
     private static void fillSkus(JsonNode skus, JsonNode sku2info,
-                                 Map<String, String> valueNames, ProductDetail detail) {
+                                 Map<String, String> valueNames, TaobaoDetail detail) {
         if (!skus.isArray() || skus.isEmpty()) {
             return;
         }
-        List<ProductDetail.Sku> result = new ArrayList<>(skus.size());
+        List<TaobaoDetail.Sku> result = new ArrayList<>(skus.size());
         BigDecimal lowest = null;
         BigDecimal highest = null;
         long totalStock = 0L;
@@ -342,7 +406,7 @@ public final class TaobaoDetailParser {
                 anyStock = true;
             }
 
-            result.add(ProductDetail.Sku.builder()
+            result.add(TaobaoDetail.Sku.builder()
                     .skuId(skuId)
                     .spec(specOf(propPath, valueNames))
                     .propPath(propPath)
@@ -370,37 +434,48 @@ public final class TaobaoDetailParser {
         }
     }
 
-    private static void fillRate(JsonNode rate, ProductDetail detail) {
+    /**
+     * 写入评价概要（总数 / 好评率 / 标签）。
+     *
+     * <p>三个字段一起写：它们同属「用户评价」区域，只填一半会让人无法判断
+     * 是「没评价」还是「只采了总数」。</p>
+     */
+    private static void fillReviewSummary(JsonNode rate, TaobaoDetail detail) {
         if (rate.isMissingNode() || rate.isNull()) {
             return;
         }
+        TaobaoDetail.ReviewSummary summary = detail.getReviewSummary();
+        if (summary == null) {
+            summary = TaobaoDetail.ReviewSummary.builder().build();
+            detail.setReviewSummary(summary);
+        }
         String countText = text(rate, "totalCount");
         if (countText != null) {
-            detail.setReviewCountText(countText);
-            detail.setReviewCount(count(countText));
+            summary.setTotalText(countText);
+            summary.setTotal(count(countText));
         }
         String favorable = text(rate.path("favorableRate"), "rateText");
         if (favorable != null) {
-            detail.setFavorableRate(favorable);
+            summary.setFavorableRate(favorable);
         }
         JsonNode keywords = rate.path("keywords");
-        if (keywords.isArray() && detail.getReviewTags().isEmpty()) {
-            List<ProductDetail.ReviewTag> tags = new ArrayList<>(keywords.size());
+        if (keywords.isArray() && summary.getTags().isEmpty()) {
+            List<TaobaoDetail.ReviewTag> tags = new ArrayList<>(keywords.size());
             for (JsonNode keyword : keywords) {
                 String title = text(keyword, "title");
                 if (title == null) {
                     continue;
                 }
-                tags.add(ProductDetail.ReviewTag.builder()
+                tags.add(TaobaoDetail.ReviewTag.builder()
                         .name(title)
                         .count(count(text(keyword, "count")))
                         .build());
             }
-            detail.setReviewTags(tags);
+            summary.setTags(tags);
         }
     }
 
-    private static void fillDelivery(JsonNode delivery, ProductDetail detail) {
+    private static void fillDelivery(JsonNode delivery, TaobaoDetail detail) {
         if (delivery.isMissingNode() || delivery.isNull()) {
             return;
         }
@@ -412,7 +487,7 @@ public final class TaobaoDetailParser {
         }
     }
 
-    private static void fillSubTitle(JsonNode titleVO, ProductDetail detail) {
+    private static void fillSubTitle(JsonNode titleVO, TaobaoDetail detail) {
         if (titleVO.isMissingNode() || titleVO.isNull()) {
             return;
         }

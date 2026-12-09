@@ -1,7 +1,6 @@
 package com.hzj.ecommerce.export;
 
-import com.hzj.ecommerce.export.Export;
-import com.hzj.ecommerce.export.ProductExports;
+import com.hzj.ecommerce.core.taobao.export.TaobaoExports;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -12,9 +11,9 @@ import java.util.Objects;
  * 导出用的二维表：表名 + 列头 + 行数据，是"业务模型"与"文件格式"之间的唯一契约。
  *
  * <h2>为什么要有这一层</h2>
- * <p>如果让每个 {@link Export} 实现自己去读 {@code ProductItem}，那么每加一种格式就要重写一遍
+ * <p>如果让每个 {@link Export} 实现自己去读站点模型，那么每加一种格式就要重写一遍
  * "取哪个字段、列叫什么、空值怎么显示"；反过来每改一次列，就要改三处。
- * 抽出这张表之后：列只定义一次（{@link ProductExports}），格式只写一次。</p>
+ * 抽出这张表之后：列只定义一次（淘宝是 {@link TaobaoExports}），格式只写一次。</p>
  *
  * <h2>值语义</h2>
  * <ul>

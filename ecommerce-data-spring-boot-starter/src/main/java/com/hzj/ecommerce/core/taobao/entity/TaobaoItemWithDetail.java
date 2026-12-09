@@ -1,4 +1,4 @@
-package com.hzj.ecommerce.domain.entity;
+package com.hzj.ecommerce.core.taobao.entity;
 
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -6,21 +6,16 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * 列表项 + 详情页的组合结果：分页采列表、逐项补详情时，一条商品对应一个本对象。
+ * 淘宝「列表项 + 详情」的聚合结果：分页采列表、逐项补详情时，一条商品对应一个本对象。
  *
- * <p><b>为什么不把 detail 挂到 {@link ProductItem} 上</b>：{@code ProductItem} 是跨平台统一模型，
- * 详情（{@code ProductDetail}）与小节字段大面积重叠（价格、店铺、标签、图片），
- * 塞进去会让统一模型长出站点专属结构，导出表也会翻倍变宽。
- * 用一层包装把「列表数据」与「详情数据」分开，两个模型都不用动。</p>
- *
- * <p><b>为什么不直接返回 {@code PaginationResult<ProductDetail>}</b>：详情里有列表没有的字段，
- * 但列表里的 {@code pageNo}（这条来自第几页）在详情侧没有对应字段，丢了就没法回溯分页；
- * 而且详情可能采失败——失败时列表数据仍然有效，需要两者同时返回。</p>
+ * <p><b>为什么不把详情挂到 {@link TaobaoItem} 上</b>：两者字段大面积重叠（价格、店铺、标签、图片），
+ * 合并后「这个价格是卡片上的还是详情页的」就永远说不清；而且详情可能采失败，
+ * 失败时列表数据仍然有效，必须能分别判断。用一层包装把两段数据隔开。</p>
  *
  * <p>一条记录的三种状态：</p>
  * <ul>
  *     <li>{@code detail != null}：详情采集成功；</li>
- *     <li>{@code detail == null && detailError == null}：本次没采详情（额度用完 / 没有详情地址）；</li>
+ *     <li>{@code detail == null && detailError == null}：该条没有详情地址，跳过了；</li>
  *     <li>{@code detailError != null}：尝试过但失败，原因保留在字段里，不影响其它条目。</li>
  * </ul>
  */
@@ -28,27 +23,28 @@ import lombok.NoArgsConstructor;
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
-public class ProductWithDetail {
+public class TaobaoItemWithDetail {
 
     /**
      * 列表页采到的商品（永不为 null）。
      */
-    private ProductItem item;
+    private TaobaoItem item;
 
     /**
      * 详情页采集结果，未采集或失败时为 null。
      */
-    private ProductDetail detail;
+    private TaobaoDetail detail;
 
     /**
      * 详情采集失败原因，未失败时为 null。
      *
-     * <p>命中人机校验时以 {@code challenge: } 开头，便于调用方批量筛出「需要人工处理后补采」的条目。</p>
+     * <p>前缀可直接分流：{@code challenge:} 需要人工解滑块后按 itemId 补采，
+     * {@code login-required:} 需要更新登录态。</p>
      */
     private String detailError;
 
     /**
-     * 详情采集耗时（毫秒），未尝试采集时为 null。
+     * 详情采集耗时（毫秒），跳过时为 null。
      */
     private Long detailCostMillis;
 
@@ -57,7 +53,7 @@ public class ProductWithDetail {
      *
      * @param item 列表项
      */
-    public ProductWithDetail(ProductItem item) {
+    public TaobaoItemWithDetail(TaobaoItem item) {
         this.item = item;
     }
 
@@ -80,16 +76,16 @@ public class ProductWithDetail {
     }
 
     /**
-     * 失败是否由人机校验引起，这类条目建议人工解开后按 itemId 补采。
+     * 失败是否由人机校验引起。
      *
-     * @return true 表示需要人工介入
+     * @return true 表示需要人工介入后按 itemId 补采
      */
     public boolean needsHuman() {
         return detailError != null && detailError.startsWith("challenge:");
     }
 
     /**
-     * 失败是否由登录态失效引起，这类条目需要先更新 storageState 再补采。
+     * 失败是否由登录态失效引起。
      *
      * @return true 表示需要重新登录
      */
@@ -107,5 +103,17 @@ public class ProductWithDetail {
             return detail.getItemId();
         }
         return item == null ? null : item.getItemId();
+    }
+
+    /**
+     * 标题，优先详情侧，其次列表侧。
+     *
+     * @return 标题，可能为 null
+     */
+    public String title() {
+        if (detail != null && detail.getTitle() != null) {
+            return detail.getTitle();
+        }
+        return item == null ? null : item.getTitle();
     }
 }
