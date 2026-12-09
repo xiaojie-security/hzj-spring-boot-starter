@@ -4,14 +4,11 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hzj.common.utils.ConfigStringLoader;
-import com.hzj.playwright.core.detector.ChallengeDetector;
-import com.hzj.playwright.core.detector.entity.ChallengeHit;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.LinkInfo;
 import com.hzj.playwright.core.entity.PageSnapshot;
 import com.hzj.playwright.core.enums.ActionRisk;
 import com.hzj.playwright.core.guard.ActionGuard;
-import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.WaitUntil;
@@ -102,15 +99,6 @@ public class PlaywrightPage implements AutoCloseable {
     private final ActionGuard actionGuard;
 
     /**
-     * 页面级默认检测器，由装配层（{@code DefaultBrowserManager}）注入，通常是
-     * {@code ChallengeDetectorManager} 装配好的检测链；为空表示不做任何检测。
-     *
-     * <p>这里只依赖 {@link ChallengeDetector} 接口，页面不认识任何具体策略，
-     * 具体装哪些检测器、开还是关，全部由 {@code PlaywrightStaticConfig.detector} 决定。</p>
-     */
-    private final ChallengeDetector defaultDetector;
-
-    /**
      * 上下文是否由本页面独占。CDP 接管模式下为 false：上下文属于用户浏览器，
      * 任务结束只能关页面，关掉上下文会把用户已登录的窗口一起关掉。
      */
@@ -121,19 +109,13 @@ public class PlaywrightPage implements AutoCloseable {
         this(context, page, config, defaultTimeout, actionGuard, true);
     }
 
-    public PlaywrightPage(BrowserContext context, Page page, PlaywrightRuntimeConfig config,
-                          double defaultTimeout, ActionGuard actionGuard, boolean ownContext) {
-        this(context, page, config, defaultTimeout, actionGuard, ownContext, null);
-    }
-
     /**
      * 完整构造器。
      *
-     * @param defaultDetector 页面级默认检测器（通常是检测链），可为空
+     * @param ownContext 是否独占上下文（CDP 接管模式传 false）
      */
     public PlaywrightPage(BrowserContext context, Page page, PlaywrightRuntimeConfig config,
-                          double defaultTimeout, ActionGuard actionGuard, boolean ownContext,
-                          ChallengeDetector defaultDetector) {
+                          double defaultTimeout, ActionGuard actionGuard, boolean ownContext) {
         this.context = Objects.requireNonNull(context, "BrowserContext 不能为空");
         this.page = Objects.requireNonNull(page, "Page 不能为空");
         this.config = config == null ? new PlaywrightRuntimeConfig() : config;
@@ -141,7 +123,6 @@ public class PlaywrightPage implements AutoCloseable {
         this.actionGuard = actionGuard == null ? (risk, description, safeMode) -> {
         } : actionGuard;
         this.ownContext = ownContext;
-        this.defaultDetector = defaultDetector;
         this.page.setDefaultTimeout(this.defaultTimeout);
         this.page.setDefaultNavigationTimeout(this.defaultTimeout);
 
@@ -321,117 +302,6 @@ public class PlaywrightPage implements AutoCloseable {
      */
     public PlaywrightPage press(String selector, String key) {
         locator(selector).press(key);
-        return this;
-    }
-
-    // ------------------------------------------------------------------
-    // 人机校验检测（只检测，不绕过）
-    // ------------------------------------------------------------------
-
-    /**
-     * 等待人工时同一条命中原因的日志间隔：每 2 秒轮询一次，若每次都打 warn
-     * 会把控制台刷满，这里只在「原因变化」或「间隔到点」时打印。
-     */
-    private static final long HUMAN_LOG_INTERVAL_MILLIS = 10_000L;
-
-    /**
-     * 解析本次实际使用的检测器：显式传入的优先，其次页面级默认检测器。
-     *
-     * @param detector 显式检测器，可为空
-     * @return 生效的检测器；两者都没有时返回 {@code null}，表示不做检测
-     */
-    private ChallengeDetector resolveDetector(ChallengeDetector detector) {
-        return detector == null ? defaultDetector : detector;
-    }
-
-    /**
-     * 检测当前页面是否出现人机校验（验证码 / 滑块 / 安全验证）。
-     *
-     * <p>只做识别，不做自动破解。命中后由调用方决定阻断、通知人工还是更新登录态。
-     * 检测器的执行统一走 {@code ChallengeDetectorManager}：这里只把页面递进去，
-     * 具体有哪些检测器、按什么顺序跑、要不要跑，全部由装配层决定。</p>
-     *
-     * @param detector 检测器或检测器链，为空时用页面级默认检测器
-     * @return 命中结果；未命中或没有可用检测器时返回 {@code null}
-     */
-    public ChallengeHit detectChallenge(ChallengeDetector detector) {
-        ChallengeDetector effective = resolveDetector(detector);
-        return effective == null ? null : effective.detect(page);
-    }
-
-    /**
-     * 断言当前页面没有人机校验；命中则抛出 {@link HumanChallengeException}。
-     *
-     * <p>配合 {@code PlaywrightTaskOptions.retryWait(...)} 使用：异常会触发通知人工，
-     * 人工完成验证并更新登录态后，下一次重试会重新建上下文、重新读取运行时配置。</p>
-     *
-     * @param detector 检测器或检测器链，为空时用页面级默认检测器
-     * @return 当前页面，支持链式调用
-     */
-    public PlaywrightPage assertNoChallenge(ChallengeDetector detector) {
-        ChallengeHit hit = detectChallenge(detector);
-        if (hit != null) {
-            throw new HumanChallengeException(hit.describe());
-        }
-        return this;
-    }
-
-    /**
-     * 在当前页面上等待人工完成人机校验（人工拖滑块 / 点选 / 输入验证码），检测到解除后继续。
-     *
-     * <p>这是「暂停 → 通知 → 人工处理 → 继续」链路里最关键的一步：<b>不关闭页面、不换上下文</b>，
-     * 因此人工在窗口里解开的验证结果（cookie、验证票据）会留在同一个上下文里，
-     * 后续采集可以直接复用。若走「关闭页面再重试」的路径，新上下文拿不到这些票据，
-     * 人工刚解开的滑块就白解了。</p>
-     *
-     * <p>典型用法：</p>
-     * <pre>{@code
-     * ChallengeHit hit = page.detectChallenge(null);   // 用装配层注入的检测链
-     * if (hit != null) {
-     *     notifier.notify(...);                  // 通知运营：请到浏览器里拖动滑块
-     *     page.waitForHuman(null, 120_000, 2_000);
-     * }
-     * page.waitForSelector(itemSelector);        // 验证通过后页面通常已跳到目标页
-     * }</pre>
-     *
-     * @param detector      检测器或检测器链，为空时用页面级默认检测器
-     * @param timeoutMillis 最长等待时间（毫秒），小于等于 0 时用 120 秒
-     * @param pollMillis    轮询间隔（毫秒），小于等于 0 时用 2 秒
-     * @return 当前页面，支持链式调用
-     * @throws HumanChallengeException 等待超时仍未解除时抛出，携带最后一次命中的原因
-     */
-    public PlaywrightPage waitForHuman(ChallengeDetector detector, double timeoutMillis, double pollMillis) {
-        ChallengeDetector effective = resolveDetector(detector);
-        if (effective == null) {
-            log.debug("未配置人机校验检测器，waitForHuman 直接返回: {}", safeUrl());
-            return this;
-        }
-        long timeout = timeoutMillis > 0 ? (long) timeoutMillis : 120_000L;
-        long poll = pollMillis > 0 ? (long) pollMillis : 2_000L;
-        long startedAt = System.currentTimeMillis();
-        long deadline = startedAt + timeout;
-        long lastLogAt = 0L;
-        String lastSignature = null;
-
-        ChallengeHit hit = effective.detect(page);
-        while (hit != null) {
-            long now = System.currentTimeMillis();
-            long remaining = deadline - now;
-            if (remaining <= 0) {
-                throw new HumanChallengeException("等待人工处理超时（" + timeout + " ms），仍未解除: " + hit.describe());
-            }
-            String signature = hit.type().name() + '|' + hit.reason();
-            if (!signature.equals(lastSignature) || now - lastLogAt >= HUMAN_LOG_INTERVAL_MILLIS) {
-                log.warn("检测到{}（{}），已暂停并等待人工处理，剩余 {} 秒，请在浏览器窗口中完成验证",
-                        hit.type().label(), hit.describe(), remaining / 1000);
-                lastSignature = signature;
-                lastLogAt = now;
-            }
-            page.waitForTimeout(Math.min(poll, remaining));
-            hit = effective.detect(page);
-        }
-        log.info("人机校验已解除（本次等待 {} 秒），继续执行后续步骤",
-                (System.currentTimeMillis() - startedAt) / 1000);
         return this;
     }
 

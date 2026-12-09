@@ -97,11 +97,9 @@ public class PlaywrightConfiguration {
     public BrowserManager playwrightBrowserManager(Playwright playwright,
                                                    PlaywrightStaticConfig staticConfig,
                                                    PlaywrightRuntimeConfigProvider runtimeProvider,
-                                                   ObjectProvider<ActionGuard> guardProvider,
-                                                   ObjectProvider<ChallengeDetectorManager> detectorProvider) {
+                                                   ObjectProvider<ActionGuard> guardProvider) {
         ActionGuard guard = guardProvider.getIfAvailable(DefaultActionGuard::new);
-        return new DefaultBrowserManager(playwright, staticConfig, runtimeProvider, guard,
-                detectorProvider.getIfAvailable());
+        return new DefaultBrowserManager(playwright, staticConfig, runtimeProvider, guard);
     }
 
     /**

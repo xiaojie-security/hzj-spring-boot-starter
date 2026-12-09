@@ -1,7 +1,6 @@
 package com.hzj.playwright.core.client.impl;
 
 import com.hzj.playwright.core.client.AbstractBrowserManager;
-import com.hzj.playwright.core.detector.ChallengeDetector;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.guard.ActionGuard;
 import com.hzj.playwright.core.guard.DefaultActionGuard;
@@ -37,12 +36,6 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
     private final PlaywrightRuntimeConfigProvider runtimeConfigProvider;
     private final ActionGuard actionGuard;
 
-    /**
-     * 页面级默认检测器（通常是 Spring 装配好的 {@code ChallengeDetectorManager} 链），
-     * 为空表示不做任何检测。页面本身不认识任何具体策略。
-     */
-    private final ChallengeDetector defaultDetector;
-
     private volatile Browser browser;
     private final Object launchLock = new Object();
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -54,30 +47,15 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
                                  PlaywrightStaticConfig staticConfig,
                                  PlaywrightRuntimeConfigProvider runtimeConfigProvider,
                                  ActionGuard actionGuard) {
-        this(playwright, staticConfig, runtimeConfigProvider, actionGuard, null);
-    }
-
-    /**
-     * 完整构造器：额外接收页面级默认检测器。
-     *
-     * @param defaultDetector 检测器链，可为空（此时页面不做检测）
-     */
-    public DefaultBrowserManager(Playwright playwright,
-                                 PlaywrightStaticConfig staticConfig,
-                                 PlaywrightRuntimeConfigProvider runtimeConfigProvider,
-                                 ActionGuard actionGuard,
-                                 ChallengeDetector defaultDetector) {
         this.playwright = Objects.requireNonNull(playwright, "Playwright 实例不能为空");
         this.runtimeConfigProvider = Objects.requireNonNull(runtimeConfigProvider,
                 "PlaywrightRuntimeConfigProvider 不能为空");
         this.staticConfig = staticConfig == null ? new PlaywrightStaticConfig() : staticConfig;
         this.actionGuard = actionGuard == null ? new DefaultActionGuard() : actionGuard;
-        this.defaultDetector = defaultDetector;
         validate(this.staticConfig);
         LaunchConfig launch = this.staticConfig.resolveLaunch();
-        log.info("DefaultBrowserManager 已读取启动期配置，启动模式: {}, 内核: {}, 无头模式: {}, 默认检测器: {}",
-                this.staticConfig.getLaunchMode(), launch.getBrowserType(), launch.isHeadless(),
-                defaultDetector == null ? "无" : defaultDetector.name());
+        log.info("DefaultBrowserManager 已读取启动期配置，启动模式: {}, 内核: {}, 无头模式: {}",
+                this.staticConfig.getLaunchMode(), launch.getBrowserType(), launch.isHeadless());
     }
 
     /**
@@ -211,7 +189,7 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
         try {
             context = resolveContext(runtimeConfig);
             return new PlaywrightPage(context, context.newPage(), runtimeConfig,
-                    staticConfig.resolveTimeout(), actionGuard, ownContext, defaultDetector);
+                    staticConfig.resolveTimeout(), actionGuard, ownContext);
         } catch (RuntimeException e) {
             if (ownContext && context != null) {
                 try {
