@@ -1,6 +1,6 @@
 package com.hzj.ecommerce.core.taobao.detail;
 
-import com.hzj.ecommerce.domain.entity.ProductDetail;
+import com.hzj.ecommerce.core.taobao.entity.TaobaoDetail;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +14,10 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>夹具结构取自真实天猫详情页（{@code loaderData.home.data.res}），刻意保留
  * 「价格库存与规格组合分两张表」「图片是协议相对地址」这些真实特征——
  * 用一份理想化的假数据结构写测试，等于没测。</p>
+ *
+ * <p>另外盯住 <b>{@code enrich} 的布尔开关</b>：评价概要与其它字段同在 {@code componentsVO} 里，
+ * 但属于「用户评价」区域，{@code includeReviews=false} 时必须保持 null，
+ * 否则「这个商品没评价」和「没开评价采集」就分不开了。</p>
  */
 class TaobaoDetailParserTest {
 
@@ -85,13 +89,13 @@ class TaobaoDetailParserTest {
     @Test
     @DisplayName("规格维度：pid/name/values 映射，色卡图补全协议")
     void shouldMapSpecDimensions() {
-        ProductDetail detail = new ProductDetail();
+        TaobaoDetail detail = new TaobaoDetail();
 
         TaobaoDetailParser.Parsed parsed = TaobaoDetailParser.enrich(REAL_SHAPE, detail);
 
         assertThat(parsed.found()).isTrue();
         assertThat(detail.getSpecDimensions()).hasSize(2);
-        ProductDetail.SpecDimension color = detail.getSpecDimensions().get(0);
+        TaobaoDetail.SpecDimension color = detail.getSpecDimensions().get(0);
         assertThat(color.getPid()).isEqualTo("1627207");
         assertThat(color.getName()).isEqualTo("机身颜色");
         assertThat(color.getValues()).hasSize(2);
@@ -104,12 +108,12 @@ class TaobaoDetailParserTest {
     @Test
     @DisplayName("SKU：propPath 翻译成规格名，价格库存来自 sku2info")
     void shouldJoinSkuWithPriceAndStock() {
-        ProductDetail detail = new ProductDetail();
+        TaobaoDetail detail = new TaobaoDetail();
 
         TaobaoDetailParser.enrich(REAL_SHAPE, detail);
 
         assertThat(detail.getSkus()).hasSize(4);
-        ProductDetail.Sku first = detail.getSkus().get(0);
+        TaobaoDetail.Sku first = detail.getSkus().get(0);
         assertThat(first.getSkuId()).isEqualTo("6130907505899");
         assertThat(first.getSpec()).isEqualTo("亚麻灰 / 12GB+512GB");
         assertThat(first.getPrice()).isEqualByComparingTo(new BigDecimal("6999.00"));
@@ -125,7 +129,7 @@ class TaobaoDetailParserTest {
     @Test
     @DisplayName("SKU：无货文案识别为不可售，总库存求和")
     void shouldMarkUnavailableByStockText() {
-        ProductDetail detail = new ProductDetail();
+        TaobaoDetail detail = new TaobaoDetail();
 
         TaobaoDetailParser.enrich(REAL_SHAPE, detail);
 
@@ -139,7 +143,7 @@ class TaobaoDetailParserTest {
     @Test
     @DisplayName("价格：只有区间价才写原价，单价商品不编造划线价")
     void shouldFillPriceRangeOnly() {
-        ProductDetail detail = new ProductDetail();
+        TaobaoDetail detail = new TaobaoDetail();
 
         TaobaoDetailParser.enrich(REAL_SHAPE, detail);
 
@@ -150,7 +154,7 @@ class TaobaoDetailParserTest {
     @Test
     @DisplayName("价格：DOM 已取到展示价时不覆盖")
     void shouldNotOverridePriceFromDom() {
-        ProductDetail detail = new ProductDetail();
+        TaobaoDetail detail = new TaobaoDetail();
         detail.setPrice(new BigDecimal("6888.00"));
 
         TaobaoDetailParser.enrich(REAL_SHAPE, detail);
@@ -159,24 +163,42 @@ class TaobaoDetailParserTest {
     }
 
     @Test
-    @DisplayName("评价：数量文案还原、好评率与标签")
-    void shouldMapReview() {
-        ProductDetail detail = new ProductDetail();
+    @DisplayName("评价：开关打开才解析，数量文案还原、好评率与标签")
+    void shouldMapReviewWhenSwitchOn() {
+        TaobaoDetail detail = new TaobaoDetail();
+
+        TaobaoDetailParser.enrich(REAL_SHAPE, detail, true);
+
+        assertThat(detail.getReviewSummary()).isNotNull();
+        assertThat(detail.getReviewSummary().getTotalText()).isEqualTo("4000+");
+        assertThat(detail.getReviewSummary().getTotal()).isEqualTo(4000L);
+        assertThat(detail.getReviewSummary().getFavorableRate()).isEqualTo("近3个月好评率高达98.0%");
+        assertThat(detail.getReviewSummary().getTags()).hasSize(2);
+        assertThat(detail.getReviewSummary().getTags().get(0).getName()).isEqualTo("使用体验很棒");
+        assertThat(detail.getReviewSummary().getTags().get(0).getCount()).isEqualTo(883L);
+    }
+
+    /**
+     * 关掉评价采集时必须留 null：空对象会让「没开开关」和「真的零评价」长得一样。
+     */
+    @Test
+    @DisplayName("评价：开关关闭时不写任何评价字段")
+    void shouldSkipReviewWhenSwitchOff() {
+        TaobaoDetail detail = new TaobaoDetail();
 
         TaobaoDetailParser.enrich(REAL_SHAPE, detail);
 
-        assertThat(detail.getReviewCountText()).isEqualTo("4000+");
-        assertThat(detail.getReviewCount()).isEqualTo(4000L);
-        assertThat(detail.getFavorableRate()).isEqualTo("近3个月好评率高达98.0%");
-        assertThat(detail.getReviewTags()).hasSize(2);
-        assertThat(detail.getReviewTags().get(0).getName()).isEqualTo("使用体验很棒");
-        assertThat(detail.getReviewTags().get(0).getCount()).isEqualTo(883L);
+        assertThat(detail.getReviewSummary()).isNull();
+        assertThat(detail.getReviews()).isEmpty();
+        assertThat(detail.reviewCount()).isZero();
+        // 核心字段照常解析
+        assertThat(detail.getTitle()).isEqualTo("HUAWEI Pura X View 华为阔直屏手机");
     }
 
     @Test
     @DisplayName("店铺：名称、评分三项、地址补协议")
     void shouldMapSeller() {
-        ProductDetail detail = new ProductDetail();
+        TaobaoDetail detail = new TaobaoDetail();
 
         TaobaoDetailParser.enrich(REAL_SHAPE, detail);
 
@@ -191,7 +213,7 @@ class TaobaoDetailParserTest {
     @Test
     @DisplayName("履约与副标题：运费、发货地、卖点")
     void shouldMapDeliveryAndSubTitle() {
-        ProductDetail detail = new ProductDetail();
+        TaobaoDetail detail = new TaobaoDetail();
 
         TaobaoDetailParser.enrich(REAL_SHAPE, detail);
 
@@ -203,7 +225,7 @@ class TaobaoDetailParserTest {
     @Test
     @DisplayName("图集与视频：协议相对地址补全，视频对象里取 url")
     void shouldMapImagesAndVideos() {
-        ProductDetail detail = new ProductDetail();
+        TaobaoDetail detail = new TaobaoDetail();
 
         TaobaoDetailParser.enrich(REAL_SHAPE, detail);
 
@@ -216,7 +238,7 @@ class TaobaoDetailParserTest {
     @Test
     @DisplayName("图文详情地址：协议相对补全，交给调用方二次打开")
     void shouldReturnDescUrl() {
-        TaobaoDetailParser.Parsed parsed = TaobaoDetailParser.enrich(REAL_SHAPE, new ProductDetail());
+        TaobaoDetailParser.Parsed parsed = TaobaoDetailParser.enrich(REAL_SHAPE, new TaobaoDetail());
 
         assertThat(parsed.descUrl()).startsWith("https://market.m.taobao.com/app/detail-project/desc/");
     }
@@ -224,7 +246,7 @@ class TaobaoDetailParserTest {
     @Test
     @DisplayName("结构不符：返回 found=false，不抛异常也不写脏字段")
     void shouldReportMissingWhenDataAbsent() {
-        ProductDetail detail = new ProductDetail();
+        TaobaoDetail detail = new TaobaoDetail();
 
         assertThat(TaobaoDetailParser.enrich(null, detail).found()).isFalse();
         assertThat(TaobaoDetailParser.enrich("{}", detail).found()).isFalse();
@@ -234,29 +256,79 @@ class TaobaoDetailParserTest {
     }
 
     @Test
-    @DisplayName("参数表：二维数组写入规格参数，重复名覆盖")
-    void shouldFillAttributes() {
-        ProductDetail detail = new ProductDetail();
+    @DisplayName("参数表：二维数组写入参数，重复名覆盖")
+    void shouldFillParams() {
+        TaobaoDetail detail = new TaobaoDetail();
 
-        int written = TaobaoDetailParser.fillAttributes(
+        int written = TaobaoDetailParser.fillParams(
                 "[[" + "\"操作系统\",\"HarmonyOS\"" + "],[\"电池容量\",\"7000mAh\"]]", detail);
 
         assertThat(written).isEqualTo(2);
-        assertThat(detail.getAttributes()).containsEntry("操作系统", "HarmonyOS")
+        assertThat(detail.getParams()).containsEntry("操作系统", "HarmonyOS")
                 .containsEntry("电池容量", "7000mAh");
+    }
+
+    @Test
+    @DisplayName("参数表：重复名覆盖时写入条数按新增算，便于判定页签是否真的展开")
+    void shouldCountOnlyNewParams() {
+        TaobaoDetail detail = new TaobaoDetail();
+        TaobaoDetailParser.fillParams("[[\"品牌\",\"HUAWEI\"]]", detail);
+
+        int written = TaobaoDetailParser.fillParams("[[\"品牌\",\"HUAWEI\"],[\"型号\",\"Mate 90\"]]", detail);
+
+        // 「点开页签后再抽一次」的逻辑依赖这个返回值：覆盖已有键不算新增
+        assertThat(written).isEqualTo(1);
+        assertThat(detail.paramCount()).isEqualTo(2);
     }
 
     @Test
     @DisplayName("评价兜底：内嵌数据缺失时从 DOM 文案补数量")
     void shouldFillReviewHeadFromDom() {
-        ProductDetail detail = new ProductDetail();
+        TaobaoDetail detail = new TaobaoDetail();
 
         TaobaoDetailParser.fillReviewHead(
                 "{\"countText\":\"3万+\",\"favorableRate\":\"98.0%\"}", detail);
 
-        assertThat(detail.getReviewCountText()).isEqualTo("3万+");
-        assertThat(detail.getReviewCount()).isEqualTo(30000L);
-        assertThat(detail.getFavorableRate()).isEqualTo("98.0%");
+        assertThat(detail.getReviewSummary()).isNotNull();
+        assertThat(detail.getReviewSummary().getTotalText()).isEqualTo("3万+");
+        assertThat(detail.getReviewSummary().getTotal()).isEqualTo(30000L);
+        assertThat(detail.getReviewSummary().getFavorableRate()).isEqualTo("98.0%");
+    }
+
+    /**
+     * 兜底只补 null：内嵌数据已经给了数量，DOM 文案就不能覆盖它
+     * （DOM 文案带「近3个月」这类限定语，口径更窄）。
+     */
+    @Test
+    @DisplayName("评价兜底：已有数量时不覆盖内嵌数据")
+    void shouldNotOverrideReviewHeadFromDom() {
+        TaobaoDetail detail = new TaobaoDetail();
+        TaobaoDetailParser.enrich(REAL_SHAPE, detail, true);
+
+        TaobaoDetailParser.fillReviewHead(
+                "{\"countText\":\"1万+\",\"favorableRate\":\"95.0%\"}", detail);
+
+        assertThat(detail.getReviewSummary().getTotalText()).isEqualTo("4000+");
+        assertThat(detail.getReviewSummary().getFavorableRate()).isEqualTo("近3个月好评率高达98.0%");
+    }
+
+    @Test
+    @DisplayName("评价正文：逐条映射，缺正文的条目丢弃")
+    void shouldParseReviews() {
+        String json = "[{\"nick\":\"a\",\"date\":\"2026-11-02\",\"content\":\"好用\","
+                + "\"spec\":\"亚麻灰 / 12GB+512GB\",\"likes\":\"31\"},{\"nick\":\"b\"}]";
+
+        assertThat(TaobaoDetailParser.parseReviews(json))
+                .singleElement()
+                .satisfies(review -> {
+                    assertThat(review.getNick()).isEqualTo("a");
+                    assertThat(review.getContent()).isEqualTo("好用");
+                    assertThat(review.getSpec()).isEqualTo("亚麻灰 / 12GB+512GB");
+                    assertThat(review.getLikes()).isEqualTo("31");
+                });
+        assertThat(TaobaoDetailParser.parseReviews("null")).isEmpty();
+        assertThat(TaobaoDetailParser.parseReviews("oops")).isEmpty();
+        assertThat(TaobaoDetailParser.parseReviews(null)).isEmpty();
     }
 
     @Test

@@ -7,19 +7,24 @@ import static org.assertj.core.api.Assertions.assertThat;
 /**
  * 详情页脚本资源测试。
  *
- * <p>四个脚本已经迁到 {@code resources/script/taobao/detail/}，Java 侧只剩路径常量。
- * 一旦路径改名或资源漏打包，类初始化就会直接抛异常——这里顺带把「脚本内容还是那个脚本」
- * 也钉住：{@code page.evaluate} 只接受表达式，首字符必须是 {@code (}，
- * 文件顶部加一行注释就会让整条采集链失效。</p>
+ * <p>七个脚本放在 {@code resources/script/taobao/detail/}，Java 侧只剩路径常量。
+ * 一旦路径改名或资源漏打包，类初始化就会直接抛异常 —— 这里顺带把「脚本内容还是那个脚本」
+ * 也钉住：{@code page.evaluate} 只接受<b>函数表达式</b>，文件顶部加一行注释就会让整条
+ * 采集链失效（{@code return // 注释} 之后是空），而报错信息通常是难懂的语法错误。</p>
  */
 class TaobaoDetailScriptsTest {
 
     @Test
     void shouldLoadAsFunctionExpression() {
-        assertThat(TaobaoDetailScripts.EXTRACT_DATA).startsWith("(");
-        assertThat(TaobaoDetailScripts.EXTRACT_PARAMS).startsWith("(");
-        assertThat(TaobaoDetailScripts.EXTRACT_REVIEW_HEAD).startsWith("(");
-        assertThat(TaobaoDetailScripts.EXTRACT_DESC_IMAGES).startsWith("(");
+        assertIsFunction(TaobaoDetailScripts.EXTRACT_DATA);
+        assertIsFunction(TaobaoDetailScripts.EXTRACT_PARAMS);
+        assertIsFunction(TaobaoDetailScripts.EXTRACT_REVIEW_HEAD);
+        assertIsFunction(TaobaoDetailScripts.EXTRACT_DESC_IMAGES);
+        // 评价脚本是 async：它要自己滚动、等网络回来，只能在一次 evaluate 里跑完
+        assertIsFunction(TaobaoDetailScripts.EXTRACT_REVIEWS);
+        assertThat(TaobaoDetailScripts.EXTRACT_REVIEWS).startsWith("async");
+        assertIsFunction(TaobaoDetailScripts.OPEN_PARAMS_TAB);
+        assertIsFunction(TaobaoDetailScripts.OPEN_REVIEW_TAB);
     }
 
     @Test
@@ -37,5 +42,33 @@ class TaobaoDetailScriptsTest {
         // 只读 src 会丢 90% 的图，data-src 必须优先
         assertThat(TaobaoDetailScripts.EXTRACT_DESC_IMAGES)
                 .contains("data-src", "data-lazyload", "naturalWidth");
+    }
+
+    /**
+     * 占位符必须还在：Java 侧靠 {@code replace} 注入条数，占位符被改名后
+     * {@code const LIMIT = __LIMIT__} 会直接抛 ReferenceError。
+     */
+    @Test
+    void reviewsScriptShouldKeepLimitPlaceholder() {
+        assertThat(TaobaoDetailScripts.EXTRACT_REVIEWS)
+                .contains(TaobaoDetailScripts.REVIEW_LIMIT_PLACEHOLDER)
+                .contains("async");
+        assertThat(TaobaoDetailScripts.REVIEW_LIMIT_PLACEHOLDER).isEqualTo("__LIMIT__");
+    }
+
+    /**
+     * 评价页签脚本的关键约束：只在没有评价列表时才点，否则会把已展开的区域收起来。
+     */
+    @Test
+    void openTabsScriptsShouldKeepTheirGuards() {
+        assertThat(TaobaoDetailScripts.OPEN_PARAMS_TAB).contains("参数信息");
+        assertThat(TaobaoDetailScripts.OPEN_REVIEW_TAB).contains("用户评价");
+        // 点之前先判「列表是否已存在」，避免收起已展开区域
+        assertThat(TaobaoDetailScripts.OPEN_REVIEW_TAB).contains("querySelector");
+    }
+
+    private static void assertIsFunction(String script) {
+        assertThat(script).as("脚本必须是函数表达式，page.evaluate 才能直接执行")
+                .matches("(?s)^(async\\s*)?\\(.*");
     }
 }

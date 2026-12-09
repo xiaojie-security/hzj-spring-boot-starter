@@ -25,4 +25,21 @@ class TaobaoSelectorsTest {
         assertThat(selectors.getCaptchaUrlPatterns())
                 .contains("_____tmd_____", "punish");
     }
+
+    /**
+     * 三个扩展区域的等待时间：都是「给渲染留的余量」，设成 0 会读到空表 / 只拿到首屏图，
+     * 表现和「这个商品没有数据」一模一样，很难发现。这里钉住「默认必须大于 0」。
+     */
+    @Test
+    void detailTabWaitsShouldLeaveRoomForRendering() {
+        TaobaoSelectors selectors = TaobaoSelectors.defaults();
+
+        assertThat(selectors.getParamTabWaitMillis()).isPositive();
+        assertThat(selectors.getReviewWaitMillis()).isPositive();
+        assertThat(selectors.getDescRenderMillis()).isPositive();
+        // 描述页图片多、常走 CDN，超时要比普通页面宽
+        assertThat(selectors.getDescTimeoutMillis()).isGreaterThan(30_000);
+        // 默认页签就是「用户评价」，但有的入口是折叠的，先点一次更稳
+        assertThat(selectors.isOpenReviewTab()).isTrue();
+    }
 }

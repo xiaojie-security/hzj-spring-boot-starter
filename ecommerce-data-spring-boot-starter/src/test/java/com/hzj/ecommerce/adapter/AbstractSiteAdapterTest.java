@@ -1,42 +1,41 @@
 package com.hzj.ecommerce.adapter;
 
-import com.hzj.ecommerce.domain.entity.ProductDetail;
-import com.hzj.ecommerce.domain.entity.ProductItem;
-import com.hzj.ecommerce.domain.entity.ProductPage;
 import com.hzj.playwright.core.entity.ExtractedElement;
+import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.entity.PaginationResult;
+import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.math.BigDecimal;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.function.Function;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * 基类的任务选项透传：带选项走 {@code execute(options, ...)}，不带选项走 {@code execute(...)}。
+ * 基类剩下的东西只有三件：注入 {@code PlaywrightService}、页面快照、以及金额/销量/属性解析工具。
  *
- * <p>这两条分支决定了 CDP 端点能否真的生效 —— 选项被忽略时采集照样「成功」，
- * 只是连错了浏览器，所以必须有用例盯着调用形状。</p>
+ * <p>模板方法（{@code searchUrl / mapItem / applySource ...}）已随统一模型一起移除，
+ * 这里不再盯调用形状 —— 各站点自己实现 {@link SiteAdapter}，怎么编排由它决定。
+ * 剩下的用例都围绕「解析口径」，因为这类纯函数一旦回退，导出的金额和销量会静默变成 null。</p>
  */
 class AbstractSiteAdapterTest {
-
-    private static final String ENDPOINT = "http://10.0.0.5:19223";
 
     private PlaywrightService service;
 
     private PlaywrightPage page;
 
-    private TestAdapter adapter;
+    private ToolsAdapter adapter;
 
     @BeforeEach
     void setUp() {
@@ -44,110 +43,128 @@ class AbstractSiteAdapterTest {
         page = mock(PlaywrightPage.class);
         when(page.open(anyString())).thenReturn(page);
         when(page.extract(anyString())).thenReturn(List.of());
-        adapter = new TestAdapter(service);
+        adapter = new ToolsAdapter(service);
     }
 
-    private static PlaywrightTaskOptions at(String endpoint) {
-        return PlaywrightTaskOptions.cdp(endpoint);
+    @Test
+    void constructorShouldRejectNullService() {
+        assertThatThrownBy(() -> new ToolsAdapter(null))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessageContaining("PlaywrightService");
     }
 
     /**
-     * 带选项时，重载的 execute 必须被调用，且旧的一参版本不能被调用。
+     * 快照是排障入口，必须原样转给服务层，不能在基类里加缓存或改写 URL。
      */
     @Test
-    void searchWithOptionsShouldDelegateToOptionsExecute() {
-        PlaywrightTaskOptions options = at(ENDPOINT);
-        when(service.execute(eq(options), any()))
-                .thenAnswer(invocation -> apply(invocation.getArgument(1)));
+    void snapshotShouldDelegateToService() {
+        PageSnapshot expected = PageSnapshot.builder().url("https://example.com/a").build();
+        when(service.snapshot("https://example.com/a")).thenReturn(expected);
 
-        adapter.search("耳机", 2, options);
+        assertThat(adapter.snapshot("https://example.com/a")).isSameAs(expected);
+        verify(service).snapshot("https://example.com/a");
+    }
 
-        verify(service).execute(eq(options), any());
-        verify(service, never()).execute(anyOfFunction());
+    @Test
+    void parsePriceShouldHandleCurrencyCommaAndRange() {
+        assertThat(adapter.price("￥1.51")).isEqualTo(new BigDecimal("1.51"));
+        assertThat(adapter.price("¥1,299.00")).isEqualTo(new BigDecimal("1299.00"));
+        // 区间取最低价：页面上「299-399」是同一件商品的价格带，取上限会让整列偏高。
+        assertThat(adapter.price("299-399")).isEqualTo(new BigDecimal("299.00"));
+        assertThat(adapter.price("1.2万")).isEqualTo(new BigDecimal("12000.00"));
+    }
+
+    @Test
+    void parsePriceShouldReturnNullWhenNoNumber() {
+        assertThat(adapter.price("券后")).isNull();
+        assertThat(adapter.price("")).isNull();
+        assertThat(adapter.price(null)).isNull();
+    }
+
+    @Test
+    void parseCountShouldKeepIntegerAndExpandUnit() {
+        assertThat(adapter.count("月销 2万+")).isEqualTo(20_000L);
+        assertThat(adapter.count("300+人付款")).isEqualTo(300L);
+        assertThat(adapter.count("1,234")).isEqualTo(1_234L);
+        // 销量向下取整：2.9 万不能报成 3 万，那会把榜单顺序改掉。
+        assertThat(adapter.count("2.9万")).isEqualTo(29_000L);
+        assertThat(adapter.count("暂无")).isNull();
+    }
+
+    @Test
+    void trimToNullShouldNormalizeBlank() {
+        assertThat(adapter.blank("  包邮 \n")).isEqualTo("包邮");
+        assertThat(adapter.blank("   ")).isNull();
+        assertThat(adapter.blank(null)).isNull();
+    }
+
+    @Test
+    void attrShouldTolerateMissingElementAndBlankValue() {
+        ExtractedElement element = ExtractedElement.builder()
+                .attributes(Map.of("href", "  //item.taobao.com/1 ", "title", "   "))
+                .build();
+
+        assertThat(adapter.attrOf(element, "href")).isEqualTo("//item.taobao.com/1");
+        assertThat(adapter.attrOf(element, "title")).isNull();
+        assertThat(adapter.attrOf(element, "data-missing")).isNull();
+        assertThat(adapter.attrOf(null, "href")).isNull();
     }
 
     /**
-     * 不带选项时回落到静态配置，行为与改动前一致。
+     * 属性表宁可返回不可变空表也不要 null —— 调用方习惯直接 {@code forEach}，null 会炸在取值处。
      */
     @Test
-    void searchWithoutOptionsShouldKeepDefaultExecute() {
-        when(service.execute(anyOfFunction())).thenAnswer(invocation -> apply(invocation.getArgument(0)));
+    void attributesOfShouldNeverReturnNull() {
+        ExtractedElement withAttrs = ExtractedElement.builder()
+                .attributes(new LinkedHashMap<>(Map.of("data-id", "42")))
+                .build();
 
-        adapter.search("耳机", 1);
-
-        verify(service).execute(anyOfFunction());
+        assertThat(adapter.attrs(withAttrs)).containsEntry("data-id", "42");
+        assertThat(adapter.attrs(null)).isEmpty();
+        assertThat(adapter.attrs(ExtractedElement.builder().attributes(null).build())).isEmpty();
     }
 
-    /**
-     * searchPage 的默认实现要把选项一路带到 search，而不是走无选项版本。
-     */
     @Test
-    void searchPageWithOptionsShouldCarryOptions() {
-        PlaywrightTaskOptions options = at(ENDPOINT);
-        when(service.execute(eq(options), any()))
-                .thenAnswer(invocation -> apply(invocation.getArgument(1)));
+    void firstTextShouldReadFirstElementAndIgnoreRest() {
+        when(page.extract(".price")).thenReturn(List.of(
+                ExtractedElement.builder().text(" ￥9.90 ").build(),
+                ExtractedElement.builder().text("￥19.90").build()));
 
-        ProductPage result = adapter.searchPage("耳机", 3, options);
-
-        assertThat(result.getSiteId()).isEqualTo("test-site");
-        assertThat(result.getSiteName()).isEqualTo("测试站");
-        assertThat(result.getKeyword()).isEqualTo("耳机");
-        assertThat(result.getPageNo()).isEqualTo(3);
-        assertThat(result.getItems()).isEmpty();
-        verify(service).execute(eq(options), any());
-        verify(service, never()).execute(anyOfFunction());
+        assertThat(adapter.firstTextOf(page, ".price")).isEqualTo("￥9.90");
+        assertThat(adapter.firstTextOf(page, ".none")).isNull();
     }
 
     /**
-     * 详情同样按选项选址。
+     * 只暴露基类的 protected 工具，站点业务方法直接用占位实现 —— 本测试不关心它们。
      */
-    @Test
-    void detailWithOptionsShouldDelegateToOptionsExecute() {
-        PlaywrightTaskOptions options = at(ENDPOINT);
-        when(service.execute(eq(options), any()))
-                .thenAnswer(invocation -> apply(invocation.getArgument(1)));
-        when(page.url()).thenReturn("https://example.com/item/1");
+    private static class ToolsAdapter extends AbstractSiteAdapter {
 
-        ProductDetail detail = adapter.detail("https://example.com/item/1", options);
-
-        assertThat(detail.getSiteId()).isEqualTo("test-site");
-        assertThat(detail.getUrl()).isEqualTo("https://example.com/item/1");
-        verify(service).execute(eq(options), any());
-        verify(service, never()).execute(anyOfFunction());
-    }
-
-    /**
-     * 无选项的详情采集走默认链路。
-     */
-    @Test
-    void detailWithoutOptionsShouldKeepDefaultExecute() {
-        when(service.execute(anyOfFunction())).thenAnswer(invocation -> apply(invocation.getArgument(0)));
-
-        adapter.detail("https://example.com/item/1");
-
-        verify(service).execute(anyOfFunction());
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Function<PlaywrightPage, ?> anyOfFunction() {
-        return any(Function.class);
-    }
-
-    /**
-     * 把任务函数作用到 mock 页面上，让执行链路能真正跑完。
-     */
-    @SuppressWarnings("unchecked")
-    private <T> T apply(Object action) {
-        return ((Function<PlaywrightPage, T>) action).apply(page);
-    }
-
-    /**
-     * 最小可用的站点适配器：只声明站点知识，不覆写任何采集流程。
-     */
-    private static class TestAdapter extends AbstractSiteAdapter {
-
-        TestAdapter(PlaywrightService playwrightService) {
+        ToolsAdapter(PlaywrightService playwrightService) {
             super(playwrightService);
+        }
+
+        BigDecimal price(String raw) {
+            return parsePrice(raw);
+        }
+
+        Long count(String raw) {
+            return parseCount(raw);
+        }
+
+        String blank(String raw) {
+            return trimToNull(raw);
+        }
+
+        String attrOf(ExtractedElement element, String key) {
+            return attr(element, key);
+        }
+
+        Map<String, String> attrs(ExtractedElement element) {
+            return attributesOf(element);
+        }
+
+        String firstTextOf(PlaywrightPage page, String selector) {
+            return firstText(page, selector);
         }
 
         @Override
@@ -161,18 +178,18 @@ class AbstractSiteAdapterTest {
         }
 
         @Override
-        protected String searchUrl(String keyword, int pageNo) {
-            return "https://example.com/search?q=" + keyword + "&page=" + pageNo;
+        public List<?> search(String keyword, int pageNo, PlaywrightTaskOptions options) {
+            return List.of();
         }
 
         @Override
-        protected String itemSelector() {
-            return ".item";
+        public Object detail(String url, PlaywrightTaskOptions options) {
+            return url;
         }
 
         @Override
-        protected ProductItem mapItem(ExtractedElement element) {
-            return null;
+        public PaginationResult<?> searchPages(String keyword, PlaywrightPageTaskOptions options) {
+            return PaginationResult.<Object>builder().build();
         }
     }
 }
