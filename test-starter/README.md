@@ -49,10 +49,20 @@ chrome.exe --remote-debugging-port=9222 --user-data-dir=C:\tmp\chrome-cdp
 ```yaml
 playwright:
   launch-mode: CDP
-  cdp-endpoint: http://127.0.0.1:9222
 ```
 
-`launch-mode: CDP` 时框架只读 `cdp.*` 参数；`launch-mode: LAUNCH`（默认）时只读 `launch.*` 参数，两种模式的参数互不混用。CDP 模式没填 `cdp.endpoint` 会在启动时快速失败。
+端点**不写在配置文件里**，每次请求用 `cdpEndpoint` 参数传：
+
+```bash
+curl "http://127.0.0.1:8088/taobao/search?keyword=耳机&cdpEndpoint=http://127.0.0.1:9222"
+```
+
+`launch-mode` 是唯一模式开关，端点只从任务来：
+
+- `launch-mode: CDP`：必须传 `cdpEndpoint`，没传会在建连前直接报错，不会退化成在本机悄悄开一个浏览器；
+- `launch-mode: LAUNCH`（默认）：自行启动浏览器，此时传了 `cdpEndpoint` 会被拒绝，而不是静默忽略。
+
+这样同一个进程可以按请求接管不同客户机——每个端点复用一条连接，端点之间互不干扰。
 
 几点关键语义：
 

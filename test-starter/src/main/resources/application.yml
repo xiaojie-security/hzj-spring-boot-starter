@@ -7,8 +7,8 @@ spring:
 
 playwright:
   # 启动模式：LAUNCH（Starter 自行启动，默认）或 CDP（接管用户已登录的浏览器）
+  # CDP 模式下端点不写在配置文件里：每次请求用 cdpEndpoint 参数传，隧道地址也可以
   launch-mode: CDP
   # chrome.exe --remote-debugging-port=9222 --user-data-dir="C:\chrome-cdp-profile"
   # msedge.exe --remote-debugging-port=9222 --user-data-dir="C:\edge-cdp-profile"
   # 启动成功访问：http://127.0.0.1:9222/json/version
-  cdp-endpoint: "http://127.0.0.1:9222"

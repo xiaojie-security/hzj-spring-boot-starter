@@ -98,8 +98,15 @@ curl -s http://127.0.0.1:19223/json/version
 ```yaml
 playwright:
   launch-mode: CDP
-  cdp-endpoint: "http://127.0.0.1:19223"
 ```
+
+端点不写进配置文件，由每次请求给出：
+
+```bash
+curl "http://10.0.0.5:8088/taobao/search?keyword=耳机&cdpEndpoint=http://127.0.0.1:19223"
+```
+
+`launch-mode` 是唯一模式开关：CDP 模式下不传 `cdpEndpoint` 会直接报错，LAUNCH 模式下传了也会被拒绝，不会出现「以为在接管、其实在本机自启」的情况。
 
 **必须用 IP，不能用域名。** Chrome 111+ 的 `/json/*` 端点会校验 Host 头，只接受
 IP 字面量或 `localhost`。实测（Chrome 158）：
@@ -127,12 +134,15 @@ frps 与 Spring Boot 不在同一台机器时，写 `http://10.0.0.5:19223` 这�
 | A 公司 | 19223 | `http://127.0.0.1:19223` |
 | B 公司 | 19224 | `http://127.0.0.1:19224` |
 
-当前 Starter 的 `cdp.endpoint` 是**启动期静态配置、一个进程一个 Browser**，单客户够用。
-接第二个客户前需要改造：
+端点已经是**任务级参数**：同一进程按 `cdpEndpoint` 分桶缓存连接，一个端点一条 `Browser`，
+互不干扰；超过 30 分钟未使用的连接会被回收（只断 WebSocket，客户浏览器照常运行）。
+所以接第二个客户不需要改代码，各自传自己的隧道地址即可。
 
-1. `CdpEndpointProvider` 按租户/会话返回 endpoint；
-2. 每个租户独立 `BrowserContext`，不能共用；
-3. 同一客户机的 Chrome 并发有限，任务要排队。
+仍需注意：
+
+1. 同一客户机的 Chrome 并发能力有限，同一端点的任务要排队，不要并发打满；
+2. 每个端点复用该客户机浏览器的现有上下文，A 客户的登录态不会串到 B 客户；
+3. 端口表要维护住，`remotePort` 填错会连到别的客户机上。
 
 ## 常见故障
 

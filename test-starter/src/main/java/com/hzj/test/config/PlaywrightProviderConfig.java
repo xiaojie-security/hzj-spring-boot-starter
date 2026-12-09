@@ -3,7 +3,6 @@ package com.hzj.test.config;
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
 import com.hzj.playwright.provider.PlaywrightStaticConfigProvider;
 import com.hzj.playwright.provider.entity.BrowserLaunchMode;
-import com.hzj.playwright.provider.entity.CdpConfig;
 import com.hzj.playwright.provider.entity.LaunchConfig;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
@@ -22,8 +21,9 @@ import java.util.function.UnaryOperator;
  * 因此把 storageStatePath 放进可刷新的引用里，人工导入登录态后下一次任务即可生效，
  * 不需要重启应用。</p>
  *
- * <p>启动模式由 {@code playwright.launch-mode} 显式选择：LAUNCH 读 launch 参数，
- * CDP 读 cdp 参数，两种参数互不混用。</p>
+ * <p>静态配置只声明<b>启动模式</b>：{@code playwright.launch-mode=LAUNCH} 时本工程自己启动浏览器，
+ * {@code =CDP} 时改为接管客户机浏览器，端点由每次请求的参数给出
+ * （{@code PlaywrightTaskOptions.cdp}），不再写死在配置文件里。</p>
  */
 @Configuration
 public class PlaywrightProviderConfig {
@@ -35,21 +35,16 @@ public class PlaywrightProviderConfig {
             new AtomicReference<>(buildRuntimeConfig(null));
 
     /**
-     * 启动期静态配置：按 launch-mode 组装对应模式的参数。
+     * 启动期静态配置：只按 launch-mode 决定要不要自行启动浏览器。
      */
     @Bean
     public PlaywrightStaticConfigProvider playwrightStaticConfigProvider(
             @Value("${playwright.launch-mode:LAUNCH}") String launchMode,
-            @Value("${playwright.cdp-endpoint:}") String cdpEndpoint,
             @Value("${playwright.channel:chrome}") String channel) {
         BrowserLaunchMode mode = parseMode(launchMode);
         PlaywrightStaticConfig.PlaywrightStaticConfigBuilder builder =
                 PlaywrightStaticConfig.builder().launchMode(mode);
-        if (mode == BrowserLaunchMode.CDP) {
-            builder.cdp(CdpConfig.builder()
-                    .endpoint(StringUtils.hasText(cdpEndpoint) ? cdpEndpoint.trim() : null)
-                    .build());
-        } else {
+        if (mode == BrowserLaunchMode.LAUNCH) {
             builder.launch(LaunchConfig.builder()
                     .channel(StringUtils.hasText(channel) ? channel.trim() : null)
                     // 有头模式方便人工在窗口里拖滑块
