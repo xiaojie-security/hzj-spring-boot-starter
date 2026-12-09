@@ -150,7 +150,7 @@ ChallengeGuard.await(page.raw(), detectors, 120_000, 2_000);       // 整组一�
 
 淘宝 / 阿里系的滑块不是渲染在主文档里，而是把 `punish` 页面装进 `iframe`，所以只查主文档会漏判（最后报成「商品元素没匹配到」）。检测器会遍历所有 frame 逐帧判定，**但只认可见 frame**：验证通过后淘宝把 punish iframe 隐藏而非移除，隐藏 frame 的 `body.innerText` 仍能读到「请拖动下方滑块」，不过滤可见性就会在人工过完滑块后一直判「校验未解除」直到超时。
 
-新增校验形态不用改框架：实现 `ChallengeDetector`，加进自己的列表即可；`DetectorChains.build(config, custom)` 可按 `PlaywrightStaticConfig.detector` 的开关决定要不要追加内置实现。
+新增校验形态不用改框架：实现 `ChallengeDetector`，加进自己的列表即可。**没有装配器，也没有配置开关**——starter 的 `PlaywrightStaticConfig` 只管浏览器怎么起（launch / cdp / 超时），检测器传几个就检测几种，传空列表就是一个都不检测。
 
 只识别、不破解：滑块和点选必须真人在真实浏览器里完成。示例工程里 `/demo/captcha-check` 用本地 `fixtures/challenge.html` 演示命中，`/demo/retry-task` 用抛 `HumanChallengeException` 的方式模拟「人工在重试预算内解决了验证码」。
 
