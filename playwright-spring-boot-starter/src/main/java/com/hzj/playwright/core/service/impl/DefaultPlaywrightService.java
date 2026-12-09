@@ -10,6 +10,7 @@ import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.pagination.PageCollector;
+import com.hzj.playwright.core.pagination.PageTurner;
 import com.hzj.playwright.core.pagination.PaginationSupport;
 import com.hzj.playwright.core.service.PlaywrightService;
 import com.hzj.playwright.core.task.TaskRetrySupport;
@@ -67,13 +68,22 @@ public class DefaultPlaywrightService implements PlaywrightService {
     public <T> PaginationResult<T> paginate(PlaywrightPageTaskOptions options,
                                             IntFunction<String> urlAt,
                                             PageCollector<T> collector) {
+        return paginate(options, urlAt, PageTurner.navigate(), collector);
+    }
+
+    @Override
+    public <T> PaginationResult<T> paginate(PlaywrightPageTaskOptions options,
+                                            IntFunction<String> urlAt,
+                                            PageTurner turner,
+                                            PageCollector<T> collector) {
         Objects.requireNonNull(urlAt, "分页地址生成器不能为空");
+        Objects.requireNonNull(turner, "翻页动作不能为空");
         Objects.requireNonNull(collector, "页面采集器不能为空");
         PlaywrightPageTaskOptions effective = options == null
                 ? PlaywrightPageTaskOptions.of(1, 1)
                 : options;
         return browserManager.execute(effective.getTaskOptions(),
-                page -> PaginationSupport.run(effective, urlAt, collector, page));
+                page -> PaginationSupport.run(effective, urlAt, turner, collector, page));
     }
 
     @Override

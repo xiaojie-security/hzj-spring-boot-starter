@@ -216,6 +216,55 @@ class PaginationSupportTest {
         assertThat(result.getItems()).containsExactly("p3");
     }
 
+    @Test
+    void shouldDelegateNavigationToInjectedTurner() {
+        PlaywrightPageTaskOptions options = PlaywrightPageTaskOptions.builder()
+                .startPage(1)
+                .endPage(3)
+                .pageInterval(0)
+                .build();
+        List<String> visited = new ArrayList<>();
+
+        PaginationResult<String> result = PaginationSupport.run(options,
+                pageNo -> "https://shop.example.com/list?page=" + pageNo,
+                (current, pageNo, url) -> {
+                    visited.add(pageNo + "|" + url);
+                    return true;
+                },
+                (current, pageNo) -> List.of("p" + pageNo),
+                page);
+
+        assertThat(visited).containsExactly(
+                "1|https://shop.example.com/list?page=1",
+                "2|https://shop.example.com/list?page=2",
+                "3|https://shop.example.com/list?page=3");
+        // 翻页交给 turner 之后，骨架自己不该再导航一次
+        verify(page, never()).open(anyString());
+        assertThat(result.getItems()).containsExactly("p1", "p2", "p3");
+    }
+
+    @Test
+    void shouldStopCleanlyWhenTurnerReportsNoNextPage() {
+        PlaywrightPageTaskOptions options = PlaywrightPageTaskOptions.builder()
+                .startPage(1)
+                .endPage(10)
+                .pageInterval(0)
+                .build();
+
+        PaginationResult<String> result = PaginationSupport.run(options,
+                pageNo -> "https://shop.example.com/list?page=" + pageNo,
+                (current, pageNo, url) -> pageNo <= 1,
+                (current, pageNo) -> List.of("p" + pageNo),
+                page);
+
+        // 「没有下一页」是正常收敛，不是失败：completed=true 且断点停在最后一页
+        assertThat(result.isCompleted()).isTrue();
+        assertThat(result.getItems()).containsExactly("p1");
+        assertThat(result.getLastSuccessPage()).isEqualTo(1);
+        assertThat(result.getPagesAttempted()).isEqualTo(1);
+        assertThat(result.getPages()).hasSize(1);
+    }
+
     private static final class CapturingNotifier implements TaskNotifier {
 
         private final List<TaskNotification> received = new CopyOnWriteArrayList<>();

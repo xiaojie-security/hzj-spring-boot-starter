@@ -9,6 +9,7 @@ import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.pagination.PageCollector;
+import com.hzj.playwright.core.pagination.PageTurner;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -99,6 +100,25 @@ public interface PlaywrightService {
      */
     <T> PaginationResult<T> paginate(PlaywrightPageTaskOptions options,
                                      IntFunction<String> urlAt,
+                                     PageCollector<T> collector);
+
+    /**
+     * 按页码区间分页采集，翻页动作由调用方指定。
+     *
+     * <p>用于「页码不是地址」的站点：列表状态只活在前端内存里，直接打开第 N 页的
+     * 地址会被重置回第 1 页，只能靠点击站内翻页控件换数据。这类站点把点击逻辑
+     * 写进 {@link PageTurner}，其余（页间隔、重试、断点、通知）仍由骨架统一处理。</p>
+     *
+     * @param options   分页选项，为空时按「只采第 1 页」处理
+     * @param urlAt     页码到地址的映射
+     * @param turner    翻页动作，返回 false 表示没有下一页
+     * @param collector 单页采集器
+     * @param <T>       单条数据模型
+     * @return 采集结果与断点信息
+     */
+    <T> PaginationResult<T> paginate(PlaywrightPageTaskOptions options,
+                                     IntFunction<String> urlAt,
+                                     PageTurner turner,
                                      PageCollector<T> collector);
 
     /**

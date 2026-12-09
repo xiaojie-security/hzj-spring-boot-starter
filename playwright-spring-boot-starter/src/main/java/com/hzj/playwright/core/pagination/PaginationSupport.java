@@ -56,7 +56,32 @@ public final class PaginationSupport {
                                               IntFunction<String> urlAt,
                                               PageCollector<T> collector,
                                               PlaywrightPage page) {
+        return run(options, urlAt, PageTurner.navigate(), collector, page);
+    }
+
+    /**
+     * 按分页选项遍历页码范围，翻页动作由调用方指定。
+     *
+     * <p>与四参版本的唯一区别是「怎么从第 N 页到第 N+1 页」交给 {@link PageTurner}。
+     * 地址可翻页的站点用默认实现即可；列表状态只存在于前端内存、直接改 URL 会被
+     * 重置回第 1 页的站点（如淘宝新版搜索页），需要实现成「滚动到底、点击下一页、
+     * 等列表换新」。</p>
+     *
+     * @param options   分页选项，为空时按「只采第 1 页」处理
+     * @param urlAt     页码到地址的映射
+     * @param turner    翻页动作
+     * @param collector 单页采集器
+     * @param page      已创建的任务页面，整个分页过程复用
+     * @param <T>       单条数据模型
+     * @return 采集结果与断点信息
+     */
+    public static <T> PaginationResult<T> run(PlaywrightPageTaskOptions options,
+                                              IntFunction<String> urlAt,
+                                              PageTurner turner,
+                                              PageCollector<T> collector,
+                                              PlaywrightPage page) {
         Objects.requireNonNull(urlAt, "分页地址生成器不能为空");
+        Objects.requireNonNull(turner, "翻页动作不能为空");
         Objects.requireNonNull(collector, "页面采集器不能为空");
         Objects.requireNonNull(page, "页面不能为空");
 
@@ -90,7 +115,14 @@ public final class PaginationSupport {
             long pageStartedAt = System.currentTimeMillis();
             while (true) {
                 try {
-                    page.open(urlAt.apply(pageNo));
+                    if (!turner.goTo(page, pageNo, urlAt.apply(pageNo))) {
+                        // 翻页动作说没有下一页：这是正常收敛，不是失败。
+                        // 这一页压根没打开，从「尝试页数」里退回，避免统计虚高。
+                        pagesAttempted--;
+                        log.info("分页第 {} 页已无下一页，按已到最后一页处理", pageNo);
+                        completed = true;
+                        break outer;
+                    }
                     List<T> rows = collector.collect(page, pageNo);
                     int count = rows == null ? 0 : rows.size();
                     if (count > 0) {
