@@ -212,14 +212,23 @@ GET /taobao/pages?keyword=华为&startPage=2&endPage=3
 
 这是「爬取淘宝 / 京东这类平台」的正确落点。
 
-- `SiteAdapter`：定义统一商品模型与 `search/detail/snapshot` 接口，业务代码只依赖它。
-- `AbstractSiteAdapter`：收敛「打开页面 + 等待选择器 + 采集 + 异常包装」的样板代码。
+- `SiteAdapter`：定义统一商品模型与 `search / searchPage / searchPages / detail / snapshot` 接口，业务代码只依赖它。
+- `AbstractSiteAdapter`：收敛「打开页面 + 等待选择器 + 采集 + 映射 + 通用分页」的样板代码。
 - `DemoMallAdapter`：具体站点实现，只需声明 URL 规则、选择器、字段映射。
+
+三种商品模型各司其职：`ProductItem`（列表卡片行）、`ProductDetail`（详情页：图集 / 规格参数 / SKU）、`ProductPage`（单页结果：关键词 + 页码 + 商品）。多页汇总与断点续采用 `PaginationResult<ProductItem>`。
 
 新增一个站点时，新增一个 `XxxAdapter extends AbstractSiteAdapter` 即可，不改采集引擎、不改业务调用方。
 
 ```java
-List<SiteAdapter.ProductItem> items = demoMallAdapter.search("耳机", 1);
+// 单页（带关键词 / 页码 / 抓取时间）
+ProductPage page = demoMallAdapter.searchPage("耳机", 1);
+
+// 多页 + 断点续采
+PaginationResult<ProductItem> result = demoMallAdapter.searchPages("耳机", 1, 10);
+if (result.isIncomplete()) {
+    resumeFrom(result.nextStartPage());
+}
 ```
 
 ## 四、启动与验证

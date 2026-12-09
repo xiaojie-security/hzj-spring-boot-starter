@@ -1,8 +1,11 @@
 package com.hzj.ecommerce.adapter;
 
+import com.hzj.ecommerce.domain.entity.ProductDetail;
 import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.PageSnapshot;
+import com.hzj.playwright.core.entity.PaginationResult;
+import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
 
@@ -70,20 +73,44 @@ public abstract class AbstractSiteAdapter implements SiteAdapter {
         String url = searchUrl(keyword, pageNo);
         return playwrightService.execute(page -> {
             page.open(url).waitForSelector(itemSelector());
-            List<ExtractedElement> elements = page.extract(itemSelector());
-            List<ProductItem> items = new ArrayList<>(elements.size());
-            for (ExtractedElement element : elements) {
-                ProductItem item = mapItem(element);
-                if (item == null) {
-                    continue;
-                }
-                applySource(item, pageNo);
-                if (item.isValid()) {
-                    items.add(item);
-                }
-            }
-            return items;
+            return mapElements(page, pageNo);
         });
+    }
+
+    /**
+     * 通用分页采集：每页新建页面打开地址，再交给 {@link #mapElements} 映射。
+     *
+     * <p>断点、重试、页间隔、空页停止全部由 {@code PlaywrightService.paginate} 负责，
+     * 子类只有在需要站点特有的「校验 / 去重 / 补采」时才覆写本方法（淘宝就是这种情况）。</p>
+     */
+    @Override
+    public PaginationResult<ProductItem> searchPages(String keyword, PlaywrightPageTaskOptions options) {
+        return playwrightService.paginate(options,
+                pageNo -> searchUrl(keyword, pageNo),
+                (page, pageNo) -> mapElements(page, pageNo));
+    }
+
+    /**
+     * 把当前页已渲染的元素映射成商品列表，并补齐来源信息。
+     *
+     * @param page   已打开并渲染完成的列表页
+     * @param pageNo 当前页码
+     * @return 本页商品
+     */
+    protected List<ProductItem> mapElements(PlaywrightPage page, int pageNo) {
+        List<ExtractedElement> elements = page.extract(itemSelector());
+        List<ProductItem> items = new ArrayList<>(elements.size());
+        for (ExtractedElement element : elements) {
+            ProductItem item = mapItem(element);
+            if (item == null) {
+                continue;
+            }
+            applySource(item, pageNo);
+            if (item.isValid()) {
+                items.add(item);
+            }
+        }
+        return items;
     }
 
     @Override
@@ -95,16 +122,16 @@ public abstract class AbstractSiteAdapter implements SiteAdapter {
      * 通用详情采集：读取标题与地址后交给 {@link #enrichDetail} 补充结构化字段。
      */
     @Override
-    public ProductItem detail(String url) {
+    public ProductDetail detail(String url) {
         return playwrightService.execute(page -> {
             PlaywrightPage opened = page.open(url);
-            ProductItem item = new ProductItem();
-            applySource(item, null);
-            item.setUrl(opened.url());
+            ProductDetail detail = new ProductDetail();
+            applySource(detail, null);
+            detail.setUrl(opened.url());
             String title = firstText(opened, detailTitleSelector());
-            item.setTitle(title != null ? title : trimToNull(opened.title()));
-            enrichDetail(opened, item);
-            return item;
+            detail.setTitle(title != null ? title : trimToNull(opened.title()));
+            enrichDetail(opened, detail);
+            return detail;
         });
     }
 
@@ -118,19 +145,31 @@ public abstract class AbstractSiteAdapter implements SiteAdapter {
     }
 
     /**
-     * 详情页字段补充钩子。子类覆写以采集价格、店铺、参数等结构化字段。
+     * 详情页字段补充钩子。子类覆写以采集价格、店铺、图集、规格参数等结构化字段。
      *
-     * @param page 已打开的详情页
-     * @param item 待补充的商品模型
+     * @param page   已打开的详情页
+     * @param detail 待补充的详情模型
      */
-    protected void enrichDetail(PlaywrightPage page, ProductItem item) {
+    protected void enrichDetail(PlaywrightPage page, ProductDetail detail) {
         // 默认不额外采集
+    }
+
+    /**
+     * 补齐来源信息：站点标识、站点名称、采集时间。子类无需重复设置。
+     *
+     * @param detail 详情模型
+     * @param pageNo 页码，详情页传 null（详情模型没有页码字段，保留参数是为了与列表项版本对齐）
+     */
+    protected void applySource(ProductDetail detail, Integer pageNo) {
+        detail.setSiteId(siteId());
+        detail.setSiteName(siteName());
+        detail.setCrawledAt(System.currentTimeMillis());
     }
 
     /**
      * 补齐来源信息：站点标识、站点名称、页码、采集时间。子类无需重复设置。
      *
-     * @param item   商品模型
+     * @param item   列表项模型
      * @param pageNo 页码，详情页传 null
      */
     protected void applySource(ProductItem item, Integer pageNo) {

@@ -1,8 +1,10 @@
 package com.hzj.ecommerce.core.taobao.adapter;
 
 import com.hzj.ecommerce.adapter.AbstractSiteAdapter;
+import com.hzj.ecommerce.core.taobao.detector.TaobaoDetectors;
 import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
 import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
+import com.hzj.ecommerce.domain.entity.ProductDetail;
 import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.playwright.core.detector.challenge.ChallengeDetector;
 import com.hzj.playwright.core.detector.challenge.ChallengeGuard;
@@ -139,7 +141,9 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                              List<ChallengeDetector> challengeDetectors) {
         super(playwrightService);
         this.selectors = selectors == null ? TaobaoSelectors.defaults() : selectors;
-        this.challengeDetectors = challengeDetectors;
+        this.challengeDetectors = challengeDetectors == null
+                ? TaobaoDetectors.defaults(this.selectors)
+                : List.copyOf(challengeDetectors);
     }
 
     @Override
@@ -217,6 +221,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * @param options 分页选项，可为空（等价于只采第 1 页）
      * @return 采集结果与断点信息
      */
+    @Override
     public PaginationResult<ProductItem> searchPages(String keyword, PlaywrightPageTaskOptions options) {
         Set<String> seen = new HashSet<>();
         PlaywrightTaskOptions taskOptions = options == null ? null : options.getTaskOptions();
@@ -240,6 +245,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * @param endPage   最终页（含）
      * @return 采集结果与断点信息
      */
+    @Override
     public PaginationResult<ProductItem> searchPages(String keyword, int startPage, int endPage) {
         return searchPages(keyword, PlaywrightPageTaskOptions.of(startPage, endPage));
     }
@@ -457,7 +463,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * @return 商品详情
      */
     @Override
-    public ProductItem detail(String url) {
+    public ProductDetail detail(String url) {
         return detail(url, null);
     }
 
@@ -468,21 +474,21 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * @param taskOptions 任务选项，可为空
      * @return 商品详情
      */
-    public ProductItem detail(String url, PlaywrightTaskOptions taskOptions) {
-        Function<PlaywrightPage, ProductItem> action = page -> {
+    public ProductDetail detail(String url, PlaywrightTaskOptions taskOptions) {
+        Function<PlaywrightPage, ProductDetail> action = page -> {
             page.open(url);
             // 详情页同样要遵守任务级人工接管选项，否则带 humanWait 的调用仍会在滑块前直接失败
             assertHumanGate(page, taskOptions);
-            ProductItem item = new ProductItem();
-            applySource(item, null);
-            item.setUrl(page.url());
-            item.setItemId(itemIdFromUrl(page.url()));
+            ProductDetail detail = new ProductDetail();
+            applySource(detail, null);
+            detail.setUrl(page.url());
+            detail.setItemId(itemIdFromUrl(page.url()));
             String title = firstText(page, selectors.getDetailTitleSelector());
-            item.setTitle(title != null ? title : trimToNull(page.title()));
-            item.setPrice(parsePrice(firstText(page, selectors.getDetailPriceSelector())));
-            item.setShopName(firstText(page, selectors.getDetailShopSelector()));
-            item.setImageUrl(imageSrc(page, selectors.getDetailImageSelector()));
-            return item;
+            detail.setTitle(title != null ? title : trimToNull(page.title()));
+            detail.setPrice(parsePrice(firstText(page, selectors.getDetailPriceSelector())));
+            detail.setShopName(firstText(page, selectors.getDetailShopSelector()));
+            detail.setImages(imageSrcs(page, selectors.getDetailImageSelector()));
+            return detail;
         };
         return taskOptions == null
                 ? playwrightService.execute(action)
@@ -843,11 +849,25 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     }
 
     /**
-     * 详情页主图地址。
+     * 详情页图集：按页面顺序收集图片地址，去重后返回，第一张即主图。
+     *
+     * <p>淘宝详情页大量图片是懒加载，{@code src} 可能还是占位图，真实地址在
+     * {@code data-src} / {@code data-ks-lazyload} 上，这里按顺序兜底；{@code data:} 内联占位图直接丢弃。</p>
      */
-    private String imageSrc(PlaywrightPage page, String selector) {
+    private List<String> imageSrcs(PlaywrightPage page, String selector) {
         List<ExtractedElement> elements = page.extract(selector);
-        return elements.isEmpty() ? null : absoluteUrl(attr(elements.get(0), "src"));
+        if (elements.isEmpty()) {
+            return List.of();
+        }
+        Set<String> urls = new LinkedHashSet<>();
+        for (ExtractedElement element : elements) {
+            String raw = firstNotBlank(attr(element, "src"),
+                    attr(element, "data-src"), attr(element, "data-ks-lazyload"));
+            if (raw != null && !raw.startsWith("data:")) {
+                urls.add(absoluteUrl(raw));
+            }
+        }
+        return List.copyOf(urls);
     }
 
     /**

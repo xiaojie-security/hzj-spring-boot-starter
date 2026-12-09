@@ -1,6 +1,7 @@
 package com.hzj.ecommerce.core.taobao.adapter;
 
 import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
+import com.hzj.ecommerce.domain.entity.ProductDetail;
 import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.playwright.core.detector.challenge.ChallengeDetector;
 import com.hzj.playwright.core.detector.challenge.entity.ChallengeHit;
@@ -328,13 +329,13 @@ class TaobaoSiteAdapterTest {
                 null);
         when(page.extract(anyString())).thenReturn(List.of());
         when(service.execute(any(PlaywrightTaskOptions.class), any())).thenAnswer(invocation -> {
-            Function<PlaywrightPage, ProductItem> action = invocation.getArgument(1);
+            Function<PlaywrightPage, ProductDetail> action = invocation.getArgument(1);
             return action.apply(page);
         });
 
         TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, List.of(detector));
         PlaywrightTaskOptions options = PlaywrightTaskOptions.humanWait(5000, null);
-        ProductItem item = adapter.detail("https://item.taobao.com/item.htm?id=123", options);
+        ProductDetail item = adapter.detail("https://item.taobao.com/item.htm?id=123", options);
 
         assertThat(item).isNotNull();
         assertThat(item.getItemId()).isEqualTo("123");
@@ -374,18 +375,18 @@ class TaobaoSiteAdapterTest {
             return List.of();
         });
         when(service.execute(any())).thenAnswer(invocation -> {
-            Function<PlaywrightPage, ProductItem> action = invocation.getArgument(0);
+            Function<PlaywrightPage, ProductDetail> action = invocation.getArgument(0);
             return action.apply(page);
         });
 
         TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, List.of(detector));
-        ProductItem item = adapter.detail("https://item.taobao.com/item.htm?id=1080830820725");
+        ProductDetail item = adapter.detail("https://item.taobao.com/item.htm?id=1080830820725");
 
         assertThat(item).isNotNull();
         assertThat(item.getItemId()).isEqualTo("1080830820725");
         assertThat(item.getTitle()).isEqualTo("HUAWEI Mate 90 Pro 麒麟9035 华为官方旗舰店");
         assertThat(item.getPrice()).isEqualByComparingTo("6999.00");
         assertThat(item.getShopName()).isEqualTo("华为官方旗舰店");
-        assertThat(item.getImageUrl()).isEqualTo("https://img.alicdn.com/imgextra/main.jpg");
+        assertThat(item.mainImage()).isEqualTo("https://img.alicdn.com/imgextra/main.jpg");
     }
 }

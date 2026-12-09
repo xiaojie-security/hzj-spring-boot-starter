@@ -2,6 +2,7 @@ package com.hzj.test.controller;
 
 import com.hzj.ecommerce.core.taobao.adapter.TaobaoSiteAdapter;
 import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
+import com.hzj.ecommerce.domain.entity.ProductDetail;
 import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
@@ -120,7 +121,7 @@ public class TaobaoController {
                          @RequestParam(value = "humanWaitSeconds",
                                  defaultValue = "" + DEFAULT_HUMAN_WAIT_SECONDS) long humanWaitSeconds) {
         try {
-            ProductItem item = siteAdapter.detail(url, taskOptions(humanWaitSeconds));
+            ProductDetail item = siteAdapter.detail(url, taskOptions(humanWaitSeconds));
             log.info("淘宝详情完成: url={}, title={}", url, item == null ? null : item.getTitle());
             return item;
         } catch (HumanChallengeException e) {
