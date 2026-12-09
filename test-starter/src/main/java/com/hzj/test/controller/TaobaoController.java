@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * 淘宝采集演示入口。
@@ -51,6 +52,16 @@ public class TaobaoController {
      * 分页接口默认页间隔：2 秒，避免高频访问。
      */
     private static final long DEFAULT_PAGE_INTERVAL_MILLIS = 2000;
+
+    /**
+     * 详情页地址前缀，用于按 itemId 直接拼地址。
+     */
+    private static final String DETAIL_URL_PREFIX = "https://detail.tmall.com/item.htm?id=";
+
+    /**
+     * 从详情页地址里识别商品 id 的位置。
+     */
+    private static final Pattern ITEM_ID_IN_URL = Pattern.compile("[?&]id=\\d+");
 
     private final TaobaoSiteAdapter siteAdapter;
 
@@ -150,22 +161,74 @@ public class TaobaoController {
     }
 
     /**
-     * 商品详情采集：传入商品详情页地址，出现滑块时同样可等待人工处理。
+     * 商品详情采集：传入商品详情页地址或商品 id，出现滑块时同样可等待人工处理。
+     *
+     * <p><b>推荐传 {@code itemId}</b>。详情页地址里通常带好几个 {@code &}，一旦作为 query
+     * 参数传入而没有整体 URL 编码，{@code &} 会被当成参数分隔符，后面的 {@code id}
+     * 就丢了；天猫对没有 id 的详情页返回 {@code 204 No Content}，Chromium 把主文档 204
+     * 视为导航取消，Playwright 侧只看到 {@code net::ERR_ABORTED}，完全看不出是丢参。</p>
+     *
+     * @param url      详情页完整地址，与 itemId 二选一
+     * @param itemId   商品 id（纯数字），优先级高于 url
+     * @param humanWaitSeconds 出现人机校验时的等待秒数
+     * @param cdpEndpoint      本次任务要接管的 CDP 端点
+     * @return 商品详情，或结构化的失败原因
      */
     @GetMapping("/detail")
-    public Object detail(@RequestParam("url") String url,
+    public Object detail(@RequestParam(value = "url", required = false) String url,
+                         @RequestParam(value = "itemId", required = false) String itemId,
                          @RequestParam(value = "humanWaitSeconds",
                                  defaultValue = "" + DEFAULT_HUMAN_WAIT_SECONDS) long humanWaitSeconds,
                          @RequestParam(value = "cdpEndpoint", required = false) String cdpEndpoint) {
+        String target;
         try {
-            ProductDetail item = siteAdapter.detail(url, taskOptions(humanWaitSeconds, cdpEndpoint));
-            log.info("淘宝详情完成: url={}, title={}", url, item == null ? null : item.getTitle());
+            target = resolveDetailUrl(url, itemId);
+        } catch (IllegalArgumentException e) {
+            log.warn("淘宝详情参数不合法: {}", e.getMessage());
+            return invalidRequestBody(e.getMessage());
+        }
+        try {
+            ProductDetail item = siteAdapter.detail(target, taskOptions(humanWaitSeconds, cdpEndpoint));
+            log.info("淘宝详情完成: url={}, title={}", target, item == null ? null : item.getTitle());
             return item;
         } catch (HumanChallengeException e) {
             return needHumanBody(e);
         } catch (TaobaoLoginRequiredException e) {
             return needLoginBody(e);
         }
+    }
+
+    /**
+     * 归一化详情页地址：优先按 itemId 拼地址，其次校验 url 里确实带着商品 id。
+     *
+     * <p>这里刻意做成快速失败。丢参后的表现是 {@code ERR_ABORTED} 或一个空白页，
+     * 排查成本极高；在入口处挡掉并说明原因，比让浏览器去撞风控便宜得多。</p>
+     *
+     * @param url    详情页地址，可为空
+     * @param itemId 商品 id，可为空
+     * @return 可直接导航的地址
+     * @throws IllegalArgumentException 两个参数都为空，或 url 里找不到商品 id
+     */
+    private String resolveDetailUrl(String url, String itemId) {
+        if (StringUtils.hasText(itemId)) {
+            String trimmed = itemId.trim();
+            if (!trimmed.matches("\\d{1,20}")) {
+                throw new IllegalArgumentException("itemId 必须是纯数字，当前值: " + trimmed);
+            }
+            return DETAIL_URL_PREFIX + trimmed;
+        }
+        if (!StringUtils.hasText(url)) {
+            throw new IllegalArgumentException("必须提供 url 或 itemId 之一");
+        }
+        String target = url.trim();
+        if (!ITEM_ID_IN_URL.matcher(target).find()) {
+            throw new IllegalArgumentException(
+                    "url 里找不到商品 id。最可能的原因是把完整详情页地址作为 query 参数传入时"
+                            + "没有整体 URL 编码，& 被当成了参数分隔符，id 及之后的参数全部丢失。"
+                            + "正确做法：用 curl --data-urlencode 传 url，或直接改传 itemId。"
+                            + "当前收到的地址: " + target);
+        }
+        return target;
     }
 
     /**
@@ -208,6 +271,17 @@ public class TaobaoController {
         body.put("ok", false);
         body.put("needLogin", true);
         body.put("message", e.getMessage());
+        return body;
+    }
+
+    /**
+     * 入参不合法：直接说明原因，不进入浏览器。
+     */
+    private Map<String, Object> invalidRequestBody(String message) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ok", false);
+        body.put("invalidRequest", true);
+        body.put("message", message);
         return body;
     }
 }
