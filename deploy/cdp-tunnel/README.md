@@ -108,6 +108,25 @@ curl "http://10.0.0.5:8088/taobao/search?keyword=耳机&cdpEndpoint=http://127.0
 
 `launch-mode` 是唯一模式开关：CDP 模式下不传 `cdpEndpoint` 会直接报错，LAUNCH 模式下传了也会被拒绝，不会出现「以为在接管、其实在本机自启」的情况。
 
+### 客户填的地址决定成败
+
+端点由客户提交，但**必须是服务端能访问的地址**，不是客户自己电脑上的地址：
+
+| 客户提交 | 服务端实际连到 | 结果 |
+|---|---|---|
+| `http://127.0.0.1:9222` | 服务器自己的 9222 | 连接被拒；或更糟——静默接管服务器上另一个浏览器 |
+| `http://192.168.1.10:9222` | 客户家里的内网地址，公网不可达 | 超时 |
+| `http://<服务器IP>:19223` | 服务器上的 frps 端口 | 正确 |
+| `http://127.0.0.1:19223` | 服务器上的 Forwarder | 正确（ngrok 方案） |
+
+第一行是最容易踩的坑：客户在自己电脑上 `curl 127.0.0.1:9222` 一定是通的，
+很自然就照抄填进去。**如果服务器上恰好也跑着浏览器任务，会静默连上那一个**，
+采到完全无关的数据却不报任何错。
+
+因此不建议把自由文本 URL 直接暴露给客户：客户端只提交**客户编号**，
+服务端按上表映射到自己的隧道端口，编号查不到就拒绝。填错编号会立刻失败，
+比填错 IP 静默连错浏览器安全得多。
+
 **必须用 IP，不能用域名。** Chrome 111+ 的 `/json/*` 端点会校验 Host 头，只接受
 IP 字面量或 `localhost`。实测（Chrome 158）：
 
@@ -127,6 +146,23 @@ $ curl -H "Host: 10.1.2.3:19223" http://127.0.0.1:9222/json/version
 它在服务器上开 `19223`，你天然用 `127.0.0.1:19223` 访问，Host 是 localhost）。
 SaaS 类隧道（ngrok / cloudflared）只给你一个公网域名，服务器本地没有端口可连，
 直接填域名就会撞上 Host 校验——见下文「用 ngrok 替代 frp」。
+
+### 服务器与客户机真的分离时，能连上吗
+
+能。用「0.0.0.0:19223 → 127.0.0.1:9222」加非回环 IP `192.168.1.57` 模拟
+「服务器经自己的 frps 端口访问客户机」，即真实的跨机器路径：
+
+```bash
+$ curl http://192.168.1.57:19223/json/version
+HTTP 200
+"webSocketDebuggerUrl": "ws://192.168.1.57:19223/devtools/browser/83dd90ff-..."
+```
+
+`connectOverCDP` 在此端点上的完整会话也已跑通：连上 Chrome 158、新建标签页、
+写入 DOM、读回标题、`evaluate("6*7")` 得 42，全程 16.7 秒（含 Playwright 驱动启动）。
+非回环 IP 与回环没有行为差异，跨机器只多几跳网络延迟。
+
+**但填的地址必须是「服务端视角可达」的那个**。这是最容易出错的地方，见下节。
 
 frps 与 Spring Boot 不在同一台机器时，写 `http://10.0.0.5:19223` 这种内网 IP 即可。
 
@@ -274,6 +310,7 @@ WebSocket 能正常升级——不需要任何 HTTP 层改写。
 | 现象 | 原因 | 处理 |
 |---|---|---|
 | `Host header is specified and is not an IP address or localhost` | 用域名访问隧道端口 | 改成 IP 访问 |
+| `ECONNREFUSED ... 127.0.0.1:9222` | 客户填了自己电脑的地址，服务端连的是自己 | 填隧道在**服务端那一侧**的地址 |
 | `Rejected an incoming WebSocket connection from ...` | Chrome 没允许跨源 WS | 启动参数加 `--remote-allow-origins=*` |
 | 9222 打不开，但 Chrome 明明起来了 | 客户日常 Chrome 已在运行，新进程复用了它 | 必须用独立 `--user-data-dir`，`start-chrome.bat` 已内置 |
 | 隧道通了，`connectOverCDP` 超时 | `/json/version` 返回的 ws 地址指向 `localhost:9222`，Playwright 连到了服务器自己的 9222 | 检查是否经过了改写 Host 的反代；不要改 Host，直接用 IP |
