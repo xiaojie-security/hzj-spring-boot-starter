@@ -108,27 +108,71 @@ public class ExportManager {
     }
 
     /**
-     * 写入指定文件路径，扩展名由调用方负责。
+     * 写入指定路径，<b>既可以是完整文件路径，也可以是一个目录</b>。
+     *
+     * <h3>目录与文件怎么判定</h3>
+     * <p>这是本类最容易踩的一处，规则按顺序判断，命中即止：</p>
+     * <ol>
+     *     <li>路径已存在且是目录 → 当成目录，自动拼 {@link Export#fileName(String)}；</li>
+     *     <li>路径最后一段不含 {@code .}（如 {@code C:\Users\me\Desktop}、{@code ./out}）→ 当成目录；</li>
+     *     <li>其余情况当成完整文件路径，写死这个名字，不追加扩展名。</li>
+     * </ol>
+     *
+     * <p>之所以做这层判断：把目录误当文件传进来时，{@code Files.write} 会抛
+     * {@code AccessDeniedException}，报错信息里只有一个路径，很容易被误判成"没有写权限"。</p>
      *
      * @param table  待导出的表
      * @param format 目标格式
-     * @param file   完整文件路径
+     * @param path   目标文件或目标目录
+     * @return 实际写入的文件路径
+     * @throws IllegalArgumentException 表为空、格式未注册或路径为空
+     * @throws UncheckedIOException     目录创建或写入失败
+     */
+    public Path write(ExportTable table, ExportFormat format, Path path) {
+        if (path == null) {
+            throw new IllegalArgumentException("导出路径不能为空");
+        }
+        byte[] bytes = encode(table, format);
+        Path target = isDirectoryLike(path)
+                ? path.resolve(strategy(format).fileName(table.name()))
+                : path;
+        return writeBytes(bytes, target);
+    }
+
+    /**
+     * 判断路径是否应当被当作目录。
+     *
+     * @param path 用户传入的路径
+     * @return true 表示按目录处理
+     */
+    private static boolean isDirectoryLike(Path path) {
+        if (Files.isDirectory(path)) {
+            return true;
+        }
+        Path fileName = path.getFileName();
+        // 根路径（C:\ 或 /）没有文件名，只能当目录
+        return fileName == null || fileName.toString().indexOf('.') < 0;
+    }
+
+    /**
+     * 落盘：父目录不存在时自动创建，同名文件覆盖。
+     *
+     * @param bytes  文件内容
+     * @param target 完整文件路径
      * @return 实际写入的文件路径
      * @throws UncheckedIOException 目录创建或写入失败
      */
-    public Path write(ExportTable table, ExportFormat format, Path file) {
-        if (file == null) {
-            throw new IllegalArgumentException("导出文件路径不能为空");
-        }
-        byte[] bytes = encode(table, format);
+    private Path writeBytes(byte[] bytes, Path target) {
         try {
-            Path parent = file.toAbsolutePath().getParent();
+            Path parent = target.toAbsolutePath().getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            return Files.write(file, bytes);
+            return Files.write(target, bytes);
         } catch (IOException e) {
-            throw new UncheckedIOException("导出文件写入失败：" + file, e);
+            throw new UncheckedIOException("导出文件写入失败：" + target.toAbsolutePath()
+                    + "（若该路径是目录，请确认目录名不含扩展名，或用 "
+                    + "write(table, format, directory, baseName)）", e);
         }
     }
 

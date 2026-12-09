@@ -111,6 +111,33 @@ class ExportManagerTest {
     }
 
     @Test
+    void shouldTreatExistingDirectoryAsDirectory(@TempDir Path dir) {
+        // 传目录进来时不能对目录本身执行 Files.write，否则会抛 AccessDeniedException
+        Path written = manager.write(table(), ExportFormat.EXCEL, dir);
+
+        assertThat(written).isEqualTo(dir.resolve("商品列表.xlsx"));
+        assertThat(written).exists().isRegularFile();
+    }
+
+    @Test
+    void shouldTreatPathWithoutExtensionAsDirectory(@TempDir Path dir) {
+        Path notExist = dir.resolve("导出目录");
+
+        Path written = manager.write(table(), ExportFormat.CSV, notExist);
+
+        assertThat(written).isEqualTo(notExist.resolve("商品列表.csv"));
+        assertThat(written).exists();
+    }
+
+    @Test
+    void shouldKeepExplicitFileName(@TempDir Path dir) {
+        Path target = dir.resolve("report-2026.xlsx");
+
+        assertThat(manager.write(table(), ExportFormat.EXCEL, target)).isEqualTo(target);
+        assertThat(target).exists();
+    }
+
+    @Test
     void shouldFallBackToTableNameWhenBaseNameBlank(@TempDir Path dir) {
         Path file = manager.write(table(), ExportFormat.EXCEL, dir, "  ");
 
