@@ -1,6 +1,8 @@
-package com.hzj.playwright.guard;
+package com.hzj.playwright.detector;
 
-import com.hzj.playwright.core.guard.CaptchaDetector;
+import com.hzj.playwright.core.detector.entity.ChallengeHit;
+import com.hzj.playwright.core.detector.enums.ChallengeType;
+import com.hzj.playwright.core.detector.impl.HumanVerificationDetector;
 import com.microsoft.playwright.ElementHandle;
 import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Locator;
@@ -16,20 +18,35 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 人机校验检测测试：URL 特征、选择器、可见文案三路判定，以及容错行为。
+ * 人机校验检测器测试：URL / 选择器 / 文案三路判定、跨 frame、可见性过滤与容错。
  */
-class CaptchaDetectorTest {
+class HumanVerificationDetectorTest {
+
+    private static String reason(ChallengeHit hit) {
+        return hit == null ? null : hit.reason();
+    }
+
+    private static String detectorName(ChallengeHit hit) {
+        return hit == null ? null : hit.detector();
+    }
 
     @Test
     void shouldMatchUrlPattern() {
         Page page = mock(Page.class);
-        when(page.url()).thenReturn("https://login.taobao.com/member/verify.htm?x=1");
-        CaptchaDetector detector = CaptchaDetector.builder()
+        when(page.url()).thenReturn("https://login.example.com/member/verify.htm?x=1");
+        HumanVerificationDetector detector = HumanVerificationDetector.builder()
                 .keywords(List.of())
+                .selectors(List.of())
                 .urlPatterns(List.of("/verify"))
                 .build();
 
-        assertThat(detector.detect(page)).isEqualTo("url:/verify");
+        ChallengeHit hit = detector.detect(page);
+
+        assertThat(reason(hit)).isEqualTo("url:/verify");
+        assertThat(hit.type()).isEqualTo(ChallengeType.HUMAN_VERIFICATION);
+        assertThat(detectorName(hit)).isEqualTo("human-verification");
+        // 日志里不能出现 query 里的 token
+        assertThat(hit.frameUrl()).isEqualTo("https://login.example.com/member/verify.htm");
     }
 
     @Test
@@ -40,12 +57,12 @@ class CaptchaDetectorTest {
         when(page.locator("#nc_1_wrapper")).thenReturn(box);
         when(box.first()).thenReturn(box);
         when(box.isVisible()).thenReturn(true);
-        CaptchaDetector detector = CaptchaDetector.builder()
+        HumanVerificationDetector detector = HumanVerificationDetector.builder()
                 .keywords(List.of())
                 .selectors(List.of("#nc_1_wrapper"))
                 .build();
 
-        assertThat(detector.detect(page)).isEqualTo("selector:#nc_1_wrapper");
+        assertThat(reason(detector.detect(page))).isEqualTo("selector:#nc_1_wrapper");
     }
 
     @Test
@@ -57,7 +74,7 @@ class CaptchaDetectorTest {
         when(body.innerText(any(Locator.InnerTextOptions.class)))
                 .thenReturn("请拖动下方滑块完成验证");
 
-        assertThat(CaptchaDetector.defaults().detect(page)).isEqualTo("keyword:拖动下方滑块");
+        assertThat(reason(HumanVerificationDetector.defaults().detect(page))).isEqualTo("keyword:拖动下方滑块");
     }
 
     @Test
@@ -71,7 +88,7 @@ class CaptchaDetectorTest {
         when(body.innerText(any(Locator.InnerTextOptions.class)))
                 .thenReturn("商品列表 共 100 件");
 
-        assertThat(CaptchaDetector.defaults().detect(page)).isNull();
+        assertThat(HumanVerificationDetector.defaults().detect(page)).isNull();
     }
 
     @Test
@@ -79,7 +96,7 @@ class CaptchaDetectorTest {
         Page page = mock(Page.class);
         when(page.url()).thenThrow(new IllegalStateException("页面已关闭"));
 
-        assertThat(CaptchaDetector.defaults().detect(page)).isNull();
+        assertThat(HumanVerificationDetector.defaults().detect(page)).isNull();
     }
 
     @Test
@@ -91,17 +108,17 @@ class CaptchaDetectorTest {
         when(page.locator("body")).thenReturn(body);
         when(body.innerText(any(Locator.InnerTextOptions.class)))
                 .thenReturn("安全验证");
-        CaptchaDetector detector = CaptchaDetector.builder()
+        HumanVerificationDetector detector = HumanVerificationDetector.builder()
                 .keywords(List.of("安全验证"))
                 .selectors(List.of("##bad"))
                 .build();
 
-        assertThat(detector.detect(page)).isEqualTo("keyword:安全验证");
+        assertThat(reason(detector.detect(page))).isEqualTo("keyword:安全验证");
     }
 
     @Test
     void shouldReturnNullForNullPage() {
-        assertThat(CaptchaDetector.defaults().detect(null)).isNull();
+        assertThat(HumanVerificationDetector.defaults().detect(null)).isNull();
     }
 
     @Test
@@ -111,12 +128,13 @@ class CaptchaDetectorTest {
         when(page.frames()).thenReturn(List.of());
         when(page.evaluate(anyString()))
                 .thenReturn(List.of("https://s.taobao.com/_____tmd_____/punish?x5secdata=1"));
-        CaptchaDetector detector = CaptchaDetector.builder()
+        HumanVerificationDetector detector = HumanVerificationDetector.builder()
                 .keywords(List.of())
+                .selectors(List.of())
                 .urlPatterns(List.of("_____tmd_____"))
                 .build();
 
-        assertThat(detector.detect(page)).isEqualTo("iframe-src:_____tmd_____");
+        assertThat(reason(detector.detect(page))).isEqualTo("iframe-src:_____tmd_____");
     }
 
     @Test
@@ -128,16 +146,17 @@ class CaptchaDetectorTest {
         Frame punish = mock(Frame.class);
         when(punish.url()).thenReturn("https://s.taobao.com/_____tmd_____/punish?x5secdata=1");
         when(page.frames()).thenReturn(List.of(main, punish));
-        CaptchaDetector detector = CaptchaDetector.builder()
+        HumanVerificationDetector detector = HumanVerificationDetector.builder()
                 .keywords(List.of())
+                .selectors(List.of())
                 .urlPatterns(List.of("punish"))
                 .build();
 
-        assertThat(detector.detect(page)).isEqualTo("frame-url:punish");
+        assertThat(reason(detector.detect(page))).isEqualTo("frame-url:punish");
     }
 
     @Test
-    void shouldIgnoreHiddenPunishFrame() {
+    void shouldIgnoreHiddenPunishFrameUrl() {
         Page page = mock(Page.class);
         when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
         Frame main = mock(Frame.class);
@@ -157,9 +176,61 @@ class CaptchaDetectorTest {
         Locator hiddenBody = mock(Locator.class);
         when(hiddenPunish.locator("body")).thenReturn(hiddenBody);
         when(hiddenBody.innerText(any(Locator.InnerTextOptions.class))).thenReturn("");
-
-        CaptchaDetector detector = CaptchaDetector.builder()
+        HumanVerificationDetector detector = HumanVerificationDetector.builder()
                 .keywords(List.of())
+                .selectors(List.of())
+                .urlPatterns(List.of("_____tmd_____"))
+                .build();
+
+        assertThat(detector.detect(page)).isNull();
+    }
+
+    /**
+     * 回归用例：滑块已经解开、punish iframe 被隐藏，但隐藏 frame 的 body 仍能读到
+     * 「请拖动下方滑块」。过滤可见性之前，这里会一直命中 keyword，人工等待只能等到超时。
+     */
+    @Test
+    void shouldIgnoreHiddenFrameKeyword() {
+        Page page = mock(Page.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Frame main = mock(Frame.class);
+        when(main.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Locator mainBody = mock(Locator.class);
+        when(main.locator("body")).thenReturn(mainBody);
+        when(mainBody.innerText(any(Locator.InnerTextOptions.class))).thenReturn("华为手机 商品列表");
+
+        Frame hiddenPunish = mock(Frame.class);
+        when(hiddenPunish.url()).thenReturn("https://s.taobao.com/_____tmd_____/punish?x5secdata=1");
+        ElementHandle hiddenIframe = mock(ElementHandle.class);
+        when(hiddenIframe.isVisible()).thenReturn(false);
+        when(hiddenPunish.frameElement()).thenReturn(hiddenIframe);
+        Locator hiddenBody = mock(Locator.class);
+        when(hiddenPunish.locator("body")).thenReturn(hiddenBody);
+        when(hiddenBody.innerText(any(Locator.InnerTextOptions.class)))
+                .thenReturn("请拖动下方滑块完成验证");
+        when(page.frames()).thenReturn(List.of(main, hiddenPunish));
+        when(page.evaluate(anyString())).thenReturn(List.of());
+
+        assertThat(HumanVerificationDetector.defaults().detect(page)).isNull();
+    }
+
+    @Test
+    void shouldIgnoreDetachedFrame() {
+        Page page = mock(Page.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Frame main = mock(Frame.class);
+        when(main.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Frame detached = mock(Frame.class);
+        when(detached.isDetached()).thenReturn(true);
+        when(detached.url()).thenReturn("https://s.taobao.com/_____tmd_____/punish");
+        when(page.frames()).thenReturn(List.of(main, detached));
+        when(page.evaluate(anyString())).thenReturn(List.of());
+        Locator body = mock(Locator.class);
+        when(main.locator("body")).thenReturn(body);
+        when(body.innerText(any(Locator.InnerTextOptions.class))).thenReturn("商品列表");
+        HumanVerificationDetector detector = HumanVerificationDetector.builder()
+                .keywords(List.of())
+                .selectors(List.of())
                 .urlPatterns(List.of("_____tmd_____"))
                 .build();
 
@@ -179,12 +250,12 @@ class CaptchaDetectorTest {
         when(slide.isVisible()).thenReturn(true);
         when(punish.locator("#nc_1_wrapper")).thenReturn(slide);
         when(page.frames()).thenReturn(List.of(main, punish));
-        CaptchaDetector detector = CaptchaDetector.builder()
+        HumanVerificationDetector detector = HumanVerificationDetector.builder()
                 .keywords(List.of())
                 .selectors(List.of("#nc_1_wrapper"))
                 .build();
 
-        assertThat(detector.detect(page)).isEqualTo("selector:#nc_1_wrapper");
+        assertThat(reason(detector.detect(page))).isEqualTo("selector:#nc_1_wrapper");
     }
 
     @Test
@@ -204,6 +275,6 @@ class CaptchaDetectorTest {
                 .thenReturn("亲，请拖动下方滑块完成验证");
         when(page.frames()).thenReturn(List.of(main, punish));
 
-        assertThat(CaptchaDetector.defaults().detect(page)).isEqualTo("keyword:拖动下方滑块");
+        assertThat(reason(HumanVerificationDetector.defaults().detect(page))).isEqualTo("keyword:拖动下方滑块");
     }
 }

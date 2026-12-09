@@ -1,10 +1,14 @@
 package com.hzj.playwright.page;
 
-import com.hzj.playwright.core.guard.CaptchaDetector;
+import com.hzj.playwright.core.detector.ChallengeDetectorManager;
+import com.hzj.playwright.core.detector.entity.ChallengeHit;
+import com.hzj.playwright.core.detector.enums.ChallengeType;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.microsoft.playwright.BrowserContext;
+import com.microsoft.playwright.ElementHandle;
+import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
@@ -42,7 +46,7 @@ class PlaywrightPageHumanWaitTest {
                 .thenReturn("亲，请拖动下方滑块完成验证", "华为手机 商品列表");
         PlaywrightPage page = newPage(mockRawPage(body));
 
-        assertThat(page.waitForHuman(CaptchaDetector.defaults(), 2000, 50)).isSameAs(page);
+        assertThat(page.waitForHuman(ChallengeDetectorManager.defaults(), 2000, 50)).isSameAs(page);
     }
 
     @Test
@@ -52,7 +56,7 @@ class PlaywrightPageHumanWaitTest {
                 .thenReturn("亲，请拖动下方滑块完成验证");
         PlaywrightPage page = newPage(mockRawPage(body));
 
-        assertThatThrownBy(() -> page.waitForHuman(CaptchaDetector.defaults(), 120, 30))
+        assertThatThrownBy(() -> page.waitForHuman(ChallengeDetectorManager.defaults(), 120, 30))
                 .isInstanceOf(HumanChallengeException.class)
                 .hasMessageContaining("等待人工处理超时");
     }
@@ -63,6 +67,48 @@ class PlaywrightPageHumanWaitTest {
         when(body.innerText(any(Locator.InnerTextOptions.class))).thenReturn("商品列表 共 100 件");
         PlaywrightPage page = newPage(mockRawPage(body));
 
-        assertThat(page.waitForHuman(CaptchaDetector.defaults(), 2000, 50)).isSameAs(page);
+        assertThat(page.waitForHuman(ChallengeDetectorManager.defaults(), 2000, 50)).isSameAs(page);
+    }
+
+    /**
+     * 回归用例：滑块已解开，punish iframe 被隐藏但仍在 DOM 里，其 body 仍带着
+     * 「请拖动下方滑块」。修复前这里会一直判定「校验未解除」直到超时。
+     */
+    @Test
+    void shouldReturnWhenOnlyHiddenChallengeFrameLeft() {
+        Page raw = mock(Page.class);
+        when(raw.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Frame main = mock(Frame.class);
+        when(main.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Locator mainBody = mock(Locator.class);
+        when(main.locator("body")).thenReturn(mainBody);
+        when(mainBody.innerText(any(Locator.InnerTextOptions.class))).thenReturn("华为手机 商品列表");
+        Frame hiddenPunish = mock(Frame.class);
+        when(hiddenPunish.url()).thenReturn("https://s.taobao.com/_____tmd_____/punish");
+        ElementHandle hiddenIframe = mock(ElementHandle.class);
+        when(hiddenIframe.isVisible()).thenReturn(false);
+        when(hiddenPunish.frameElement()).thenReturn(hiddenIframe);
+        Locator hiddenBody = mock(Locator.class);
+        when(hiddenPunish.locator("body")).thenReturn(hiddenBody);
+        when(hiddenBody.innerText(any(Locator.InnerTextOptions.class))).thenReturn("请拖动下方滑块完成验证");
+        when(raw.frames()).thenReturn(List.of(main, hiddenPunish));
+        when(raw.evaluate(any(String.class))).thenReturn(List.of());
+
+        PlaywrightPage page = newPage(raw);
+
+        assertThat(page.waitForHuman(ChallengeDetectorManager.defaults(), 2000, 50)).isSameAs(page);
+    }
+
+    @Test
+    void shouldExposeHitTypeAndReason() {
+        Locator body = mock(Locator.class);
+        when(body.innerText(any(Locator.InnerTextOptions.class))).thenReturn("请输入验证码");
+        PlaywrightPage page = newPage(mockRawPage(body));
+
+        ChallengeHit hit = page.detectChallenge(ChallengeDetectorManager.defaults());
+
+        assertThat(hit).isNotNull();
+        assertThat(hit.type()).isEqualTo(ChallengeType.CAPTCHA);
+        assertThat(hit.reason()).isEqualTo("keyword:请输入验证码");
     }
 }

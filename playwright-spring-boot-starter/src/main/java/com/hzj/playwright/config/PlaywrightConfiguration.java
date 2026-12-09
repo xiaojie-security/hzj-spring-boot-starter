@@ -3,6 +3,8 @@ package com.hzj.playwright.config;
 import com.hzj.playwright.core.client.AbstractBrowserManager;
 import com.hzj.playwright.core.client.BrowserManager;
 import com.hzj.playwright.core.client.impl.DefaultBrowserManager;
+import com.hzj.playwright.core.detector.ChallengeDetector;
+import com.hzj.playwright.core.detector.ChallengeDetectorManager;
 import com.hzj.playwright.core.guard.ActionGuard;
 import com.hzj.playwright.core.guard.DefaultActionGuard;
 import com.hzj.playwright.core.service.PlaywrightService;
@@ -12,11 +14,15 @@ import com.hzj.playwright.provider.PlaywrightStaticConfigProvider;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
 import com.microsoft.playwright.Playwright;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Lazy;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Playwright 自动装配。
@@ -89,6 +95,41 @@ public class PlaywrightConfiguration {
                                                    ObjectProvider<ActionGuard> guardProvider) {
         ActionGuard guard = guardProvider.getIfAvailable(DefaultActionGuard::new);
         return new DefaultBrowserManager(playwright, staticConfig, runtimeProvider, guard);
+    }
+
+    /**
+     * 检测器链的 Bean 名称；自动收集检测器时要按名字排除自己，
+     * 否则链会把自己当成员去实例化，触发循环依赖。
+     */
+    private static final String CHALLENGE_MANAGER_BEAN_NAME = "playwrightChallengeDetectorManager";
+
+    /**
+     * 注册人机校验检测器链。
+     *
+     * <p>容器里所有 {@link ChallengeDetector} Bean 都会被收进链里，按 {@code order()} 顺序执行；
+     * 一个自定义检测器 Bean 都不提供时退回默认链（人机校验 + 验证码）。</p>
+     *
+     * <p>{@link ChallengeDetectorManager} 自身也实现了 {@link ChallengeDetector}，
+     * 所以这里先按名字排除自己再取 Bean：{@code ObjectProvider.orderedStream()} 会连自己一起
+     * 实例化，导致 {@code BeanCurrentlyInCreationException}。</p>
+     *
+     * @param beanFactory Bean 工厂，用于按类型拿检测器名称
+     * @return 检测器链
+     */
+    @Bean(name = CHALLENGE_MANAGER_BEAN_NAME)
+    @ConditionalOnMissingBean(ChallengeDetectorManager.class)
+    public ChallengeDetectorManager playwrightChallengeDetectorManager(
+            ConfigurableListableBeanFactory beanFactory) {
+        List<ChallengeDetector> custom = new ArrayList<>();
+        for (String beanName : beanFactory.getBeanNamesForType(ChallengeDetector.class, true, false)) {
+            if (CHALLENGE_MANAGER_BEAN_NAME.equals(beanName)) {
+                continue;
+            }
+            custom.add(beanFactory.getBean(beanName, ChallengeDetector.class));
+        }
+        return custom.isEmpty()
+                ? ChallengeDetectorManager.defaults()
+                : new ChallengeDetectorManager(custom);
     }
 
     /**

@@ -3,13 +3,15 @@ package com.hzj.playwright.core.page;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.hzj.playwright.core.entity.ElementRef;
+import com.hzj.common.utils.ConfigStringLoader;
+import com.hzj.playwright.core.detector.ChallengeDetector;
+import com.hzj.playwright.core.detector.ChallengeDetectorManager;
+import com.hzj.playwright.core.detector.entity.ChallengeHit;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.LinkInfo;
 import com.hzj.playwright.core.entity.PageSnapshot;
 import com.hzj.playwright.core.enums.ActionRisk;
 import com.hzj.playwright.core.guard.ActionGuard;
-import com.hzj.playwright.core.guard.CaptchaDetector;
 import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
@@ -21,19 +23,10 @@ import com.microsoft.playwright.options.WaitForSelectorState;
 import com.microsoft.playwright.options.WaitUntilState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.core.io.ClassPathResource;
-import org.springframework.util.StreamUtils;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
+import java.util.*;
 
 /**
  * 页面封装：把 Playwright Java 的底层 API 包装成 Python Playwright 风格的链式调用。
@@ -60,12 +53,7 @@ public class PlaywrightPage implements AutoCloseable {
      * @return 脚本内容
      */
     private static String loadScript(String name) {
-        ClassPathResource resource = new ClassPathResource("/script/" + name + ".js");
-        try (InputStream in = resource.getInputStream()) {
-            return StreamUtils.copyToString(in, StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new IllegalStateException("无法加载内置脚本 /script/" + name + ".js", e);
-        }
+        return ConfigStringLoader.load("classpath:/script/" + name + ".js");
     }
 
     /**
@@ -321,15 +309,27 @@ public class PlaywrightPage implements AutoCloseable {
     // ------------------------------------------------------------------
 
     /**
-     * 检测当前页面是否出现了人机校验（验证码 / 滑块 / 安全验证）。
+     * 默认检测器链：人机校验 → 验证码。
+     */
+    private static final ChallengeDetector DEFAULT_DETECTOR = ChallengeDetectorManager.defaults();
+
+    /**
+     * 等待人工时同一条命中原因的日志间隔：每 2 秒轮询一次，若每次都打 warn
+     * 会把控制台刷满，这里只在「原因变化」或「间隔到点」时打印。
+     */
+    private static final long HUMAN_LOG_INTERVAL_MILLIS = 10_000L;
+
+    /**
+     * 检测当前页面是否出现人机校验（验证码 / 滑块 / 安全验证）。
      *
      * <p>只做识别，不做自动破解。命中后由调用方决定阻断、通知人工还是更新登录态。</p>
      *
-     * @param detector 检测器，为空时不做检测
-     * @return 命中原因；未命中返回 {@code null}
+     * @param detector 检测器或检测器链，为空时用默认链
+     * @return 命中结果；未命中返回 {@code null}
      */
-    public String detectCaptcha(CaptchaDetector detector) {
-        return detector == null ? null : detector.detect(page);
+    public ChallengeHit detectChallenge(ChallengeDetector detector) {
+        ChallengeDetector effective = detector == null ? DEFAULT_DETECTOR : detector;
+        return effective.detect(page);
     }
 
     /**
@@ -338,19 +338,19 @@ public class PlaywrightPage implements AutoCloseable {
      * <p>配合 {@code PlaywrightTaskOptions.retryWait(...)} 使用：异常会触发通知人工，
      * 人工完成验证并更新登录态后，下一次重试会重新建上下文、重新读取运行时配置。</p>
      *
-     * @param detector 检测器，为空时不做检测
+     * @param detector 检测器或检测器链，为空时用默认链
      * @return 当前页面，支持链式调用
      */
-    public PlaywrightPage assertNoCaptcha(CaptchaDetector detector) {
-        String reason = detectCaptcha(detector);
-        if (reason != null) {
-            throw new HumanChallengeException(reason);
+    public PlaywrightPage assertNoChallenge(ChallengeDetector detector) {
+        ChallengeHit hit = detectChallenge(detector);
+        if (hit != null) {
+            throw new HumanChallengeException(hit.describe());
         }
         return this;
     }
 
     /**
-     * 在当前页面上等待人工完成人机校验（人工拖滑块 / 点选），检测到解除后继续。
+     * 在当前页面上等待人工完成人机校验（人工拖滑块 / 点选 / 输入验证码），检测到解除后继续。
      *
      * <p>这是「暂停 → 通知 → 人工处理 → 继续」链路里最关键的一步：<b>不关闭页面、不换上下文</b>，
      * 因此人工在窗口里解开的验证结果（cookie、验证票据）会留在同一个上下文里，
@@ -359,38 +359,48 @@ public class PlaywrightPage implements AutoCloseable {
      *
      * <p>典型用法：</p>
      * <pre>{@code
-     * String reason = page.detectCaptcha(detector);
-     * if (reason != null) {
+     * ChallengeHit hit = page.detectChallenge(chain);
+     * if (hit != null) {
      *     notifier.notify(...);                  // 通知运营：请到浏览器里拖动滑块
-     *     page.waitForHuman(detector, 120_000, 2_000);
+     *     page.waitForHuman(chain, 120_000, 2_000);
      * }
      * page.waitForSelector(itemSelector);        // 验证通过后页面通常已跳到目标页
      * }</pre>
      *
-     * @param detector      检测器，为空时用 {@link CaptchaDetector#defaults()}
+     * @param detector      检测器或检测器链，为空时用默认链
      * @param timeoutMillis 最长等待时间（毫秒），小于等于 0 时用 120 秒
      * @param pollMillis    轮询间隔（毫秒），小于等于 0 时用 2 秒
      * @return 当前页面，支持链式调用
      * @throws HumanChallengeException 等待超时仍未解除时抛出，携带最后一次命中的原因
      */
-    public PlaywrightPage waitForHuman(CaptchaDetector detector, double timeoutMillis, double pollMillis) {
-        CaptchaDetector effective = detector == null ? CaptchaDetector.defaults() : detector;
+    public PlaywrightPage waitForHuman(ChallengeDetector detector, double timeoutMillis, double pollMillis) {
+        ChallengeDetector effective = detector == null ? DEFAULT_DETECTOR : detector;
         long timeout = timeoutMillis > 0 ? (long) timeoutMillis : 120_000L;
         long poll = pollMillis > 0 ? (long) pollMillis : 2_000L;
-        long deadline = System.currentTimeMillis() + timeout;
+        long startedAt = System.currentTimeMillis();
+        long deadline = startedAt + timeout;
+        long lastLogAt = 0L;
+        String lastSignature = null;
 
-        String reason = effective.detect(page);
-        while (reason != null) {
-            long remaining = deadline - System.currentTimeMillis();
+        ChallengeHit hit = effective.detect(page);
+        while (hit != null) {
+            long now = System.currentTimeMillis();
+            long remaining = deadline - now;
             if (remaining <= 0) {
-                throw new HumanChallengeException("等待人工处理超时（" + timeout + " ms），仍未解除: " + reason);
+                throw new HumanChallengeException("等待人工处理超时（" + timeout + " ms），仍未解除: " + hit.describe());
             }
-            log.warn("检测到人机校验（{}），已暂停并等待人工处理，剩余 {} 秒，请在浏览器窗口中完成验证",
-                    reason, remaining / 1000);
+            String signature = hit.type().name() + '|' + hit.reason();
+            if (!signature.equals(lastSignature) || now - lastLogAt >= HUMAN_LOG_INTERVAL_MILLIS) {
+                log.warn("检测到{}（{}），已暂停并等待人工处理，剩余 {} 秒，请在浏览器窗口中完成验证",
+                        hit.type().label(), hit.describe(), remaining / 1000);
+                lastSignature = signature;
+                lastLogAt = now;
+            }
             page.waitForTimeout(Math.min(poll, remaining));
-            reason = effective.detect(page);
+            hit = effective.detect(page);
         }
-        log.info("人机校验已解除，继续执行后续步骤");
+        log.info("人机校验已解除（本次等待 {} 秒），继续执行后续步骤",
+                (System.currentTimeMillis() - startedAt) / 1000);
         return this;
     }
 
