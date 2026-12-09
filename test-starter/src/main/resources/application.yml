@@ -5,9 +5,10 @@ spring:
   application:
     name: test-starter
 
-# 纯 Provider 模式下，playwright.* 配置项只被本示例的 Provider Bean 读取，
-# Starter 本身不再绑定配置文件；真正来源由你实现的两个 Provider 决定。
 playwright:
   # 启动模式：LAUNCH（Starter 自行启动，默认）或 CDP（接管用户已登录的浏览器）
   launch-mode: CDP
+  # chrome.exe --remote-debugging-port=9222 --user-data-dir="C:\chrome-cdp-profile"
+  # msedge.exe --remote-debugging-port=9222 --user-data-dir="C:\edge-cdp-profile"
+  # 启动成功访问：http://127.0.0.1:9222/json/version
   cdp-endpoint: "http://127.0.0.1:9222"
