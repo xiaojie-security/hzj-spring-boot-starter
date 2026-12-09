@@ -23,6 +23,8 @@ import com.microsoft.playwright.Playwright;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -53,24 +55,31 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
      */
     private static final long IDLE_TIMEOUT_MILLIS = 30 * 60 * 1000L;
 
+    /**
+     * 关闭时等待回收线程收尾的上限：5 秒。超时就放弃等待，不拖住应用退出。
+     */
+    private static final long CLOSE_WAIT_SECONDS = 5L;
+
     private final Playwright playwright;
     private final PlaywrightStaticConfig staticConfig;
     private final PlaywrightRuntimeConfigProvider runtimeConfigProvider;
     private final ActionGuard actionGuard;
 
     /**
+     * 淘汰与监听器专用线程，单线程 + 守护线程。
+     */
+    private final ExecutorService evictionExecutor = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "playwright-browser-eviction");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    /**
      * 端点（归一化后）到浏览器连接的缓存；自行启动模式共用 {@link #LAUNCH_KEY}。
-     *
-     * <p>{@code expireAfterAccess} 承担空闲回收：超过阈值未被再次使用即淘汰，
-     * 淘汰时由 {@code removalListener} 断开连接。{@code get(key, mapping)} 的原子性
-     * 保证同一端点并发进入也只握手一次，不需要额外的锁表。</p>
-     *
-     * <p>{@code executor(Runnable::run)} 让回收在调用线程同步执行，
-     * 避免「连接已关闭但调用方仍拿到它」的竞态窗口。</p>
      */
     private final Cache<String, Browser> browsers = Caffeine.<String, Browser>newBuilder()
             .expireAfterAccess(IDLE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
-            .executor(Runnable::run)
+            .executor(evictionExecutor)
             .removalListener((String key, Browser browser, RemovalCause cause) ->
                     disconnect(key, browser))
             .build();
@@ -307,6 +316,23 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
         }
         browsers.invalidateAll();
         browsers.cleanUp();
+        shutdownEvictionExecutor();
+    }
+
+    /**
+     * 收掉回收线程。
+     */
+    private void shutdownEvictionExecutor() {
+        evictionExecutor.shutdown();
+        try {
+            if (!evictionExecutor.awaitTermination(CLOSE_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                log.warn("回收线程未在 {} 秒内结束，强制中断", CLOSE_WAIT_SECONDS);
+                evictionExecutor.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            evictionExecutor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
