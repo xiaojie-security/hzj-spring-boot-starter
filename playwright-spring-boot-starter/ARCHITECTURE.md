@@ -326,7 +326,7 @@ PlaywrightTaskOptions options = PlaywrightTaskOptions.builder()
         .retryInterval(60_000)                        // 每次重试前等待 60 秒
         .build();
 
-service.execute(options, page -> page.open(url).assertNoCaptcha(detector).text());
+service.execute(options, page -> page.open(url).text());
 
 // 等价简化写法
 service.execute(PlaywrightTaskOptions.retryWait(3, Duration.ofMinutes(1), wecomNotifier), action);
@@ -370,23 +370,51 @@ public class WecomTaskNotifier implements TaskNotifier {
 
 同一个通知器实例可以复用于多个任务，也可以按业务给不同任务传不同实现；Starter 不持有、不缓存任何通知器。
 
-### 6.5 人机校验：只检测，不绕过
+### 6.5 人机校验：检测器链，只检测不绕过
 
-`CaptchaDetector` 按四路判定：URL 特征 → 校验 iframe 地址 → 选择器 → 可见文案（`body` 的 `innerText`，2 秒超时）。
+识别能力按「策略模式 + 检测器链」组织在 `core/detector`：
+
+| 角色 | 职责 |
+| --- | --- |
+| `ChallengeDetector` | 检测器接口：`name()` / `order()` / `enabled()` / `detect(page)`，返回 `ChallengeHit` 或 `null` |
+| `HumanVerificationDetector` | 人机校验（滑块 / 点选 / punish 风控页），跨 frame 判定 |
+| `CaptchaDetector` | 验证码（图形 / 短信 / 报错提示） |
+| `ChallengeDetectorManager` | 管理器链：按 `order()` 依次执行，首个命中即返回；自身也实现检测器接口（组合模式） |
+| `ChallengeHit` | 命中结果：`type` + `detector` + `reason` + `frameUrl`（已去 query） |
 
 ```java
-CaptchaDetector detector = CaptchaDetector.builder()
-        .keywords(List.of("请完成安全验证", "滑动验证"))      // 默认内置一组保守关键词
-        .selectors(List.of("#nc_1_wrapper", "iframe[src*=captcha]"))
-        .urlPatterns(List.of("_____tmd_____", "punish", "/verify"))   // 同时匹配子 frame 地址与 iframe src
-        .build();
+// 默认链：人机校验 → 验证码；URL 特征默认关闭，站点专属特征由各检测器补
+ChallengeDetector chain = ChallengeDetectorManager.defaults();
 
-page.assertNoCaptcha(detector);                 // 命中抛 HumanChallengeException
-String reason = page.detectCaptcha(detector);   // 只要结果，不抛
-page.waitForHuman(detector, 120_000, 2_000);    // 原地等人工解开验证，超时抛异常
+// 站点定制：把淘宝的 punish 特征交给人机校验检测器
+ChallengeDetector taobaoChain = ChallengeDetectorManager.of(
+        HumanVerificationDetector.builder()
+                .selectors(List.of("#nc_1_wrapper", "#baxia-dialog"))
+                .urlPatterns(List.of("_____tmd_____", "punish", "x5sec"))
+                .build(),
+        CaptchaDetector.defaults());
+
+page.assertNoChallenge(taobaoChain);                    // 命中抛 HumanChallengeException
+ChallengeHit hit = page.detectChallenge(taobaoChain);   // 只要结果，不抛
+page.waitForHuman(taobaoChain, 120_000, 2_000);         // 原地等人工解开验证，超时抛异常
+```
+
+容器内所有 `ChallengeDetector` Bean 会被自动收进 `playwrightChallengeDetectorManager`，新增校验形态只需加一个 Bean：
+
+```java
+@Bean
+ChallengeDetector mySiteDetector() {
+    return HumanVerificationDetector.builder().urlPatterns(List.of("/my-punish")).build();
+}
 ```
 
 **为什么要跨 frame 判定**：淘宝 / 天猫 / 阿里系的风控弹层不是渲染在主文档里，而是把一个 `punish` 页面整体装进 `iframe`。此时主文档 `body.innerText` 读不到「请拖动下方滑块」，`page.locator("#nc_1_wrapper")` 也匹配不到元素，两路全部漏判，最后表现成「商品元素没匹配到」这种完全误导的报错。因此检测器会遍历 `page.frames()`（含跨域 iframe）逐帧判定，并额外扫描主文档中可见 iframe 的 `src` 是否指向校验域（`punish` / `_____tmd_____`）。
+
+**只看可见作用域（重要）**：验证通过后淘宝会把 punish iframe **隐藏而不是移除**。隐藏 iframe 的内层文档仍有自己的布局，`body.innerText` 照样能读到「请拖动下方滑块」，而外层 iframe 已经 `display:none`。如果 URL / 选择器 / 文案三路里有一路不过滤可见性，人工拖完滑块后就会一直判定「校验未解除」，直到等待超时——这正是「界面早就没有验证了，日志还在刷人机校验」的根因。现在三路统一只扫主文档 + 可见子 frame，已 detach 的 frame 直接跳过；取不到 `frameElement()` 时保守视为可见，避免漏掉刚插入的弹层。
+
+**判定顺序**：主文档 URL → 可见子 frame URL → 可见 iframe 的 `src` → 选择器 → 可见文案。越靠前越便宜、越确定，命中即返回。
+
+**日志节流**：`waitForHuman` 每 2 秒轮询一次，只在「命中原因变化」或「距上次打印 ≥ 10 秒」时打 warn，并带上剩余秒数、检测器名称与脱敏 frame 地址。
 
 **人工接管 vs 重试**：这两件事不能混。`RETRY_WAIT` 重试会**新建上下文**，人工刚解开的验证票据（cookie / 验证凭证）随之上丢，等于白解。真正的「暂停 → 通知 → 人工处理 → 继续」要用 `humanWaitMillis`：
 
@@ -427,7 +455,7 @@ PlaywrightPageTaskOptions options = PlaywrightPageTaskOptions.builder()
 
 PaginationResult<Item> result = service.paginate(options,
         pageNo -> "https://example.com/search?q=耳机&page=" + pageNo,       // 站点知识
-        (page, pageNo) -> page.assertNoCaptcha(detector)                     // 单页知识
+        (page, pageNo) -> page.assertNoChallenge(chain)                     // 单页知识
                 .extract(".item").stream().map(Item::from).toList());
 ```
 
@@ -512,7 +540,7 @@ sequenceDiagram
 | 异常通知 | 实现 `TaskNotifier`，在 `PlaywrightTaskOptions` 中传入 | 企业微信/钉钉/邮件告警、验证码触发提示人工介入 |
 | 失败策略 | `PlaywrightTaskOptions`（中断 / 等待重试 + 次数 + 间隔） | 验证码等待人工、网络抖动重试 |
 | 分页采集 | `PlaywrightPageTaskOptions` + `service.paginate(...)`，页码地址与选择器由平台模块提供 | 商品列表页、订单列表、搜索结果翻页、断点续采 |
-| 校验识别 | `CaptchaDetector`（关键词 / 选择器 / URL 特征） | 站点专属校验页识别 |
+| 校验识别 | 实现 `ChallengeDetector` Bean（自动进 `ChallengeDetectorManager` 链） | 站点专属校验页识别、新增校验形态 |
 | 浏览器管理 | 提供 `BrowserManager` Bean | 自定义连接池 / 多 Browser 实例 |
 | 采集服务 | 提供 `PlaywrightService` Bean | 增加业务专属采集方法 |
 | 底层驱动 | 提供 `Playwright` Bean | 自定义驱动初始化 |
@@ -577,12 +605,18 @@ playwright-spring-boot-starter/
 │   ├── core/
 │   │   ├── client/                                  # BrowserManager + 抽象基类
 │   │   │   └── impl/DefaultBrowserManager.java
-│   │   ├── page/PlaywrightPage.java                 # 链式页面封装（脚本由 ClassPathResource 加载）
+│   │   ├── page/PlaywrightPage.java                 # 链式页面封装（脚本由 ConfigStringLoader 加载）
 │   │   ├── service/                                 # 一行式采集门面
 │   │   │   └── impl/DefaultPlaywrightService.java
-│   │   ├── guard/                                   # 动作安全守卫 + 人机校验检测
-│   │   │   ├── ActionGuard.java / DefaultActionGuard.java
-│   │   │   └── CaptchaDetector.java
+│   │   ├── guard/                                   # 动作安全守卫
+│   │   │   └── ActionGuard.java / DefaultActionGuard.java
+│   │   ├── detector/                                # 人机校验检测器（策略模式 + 检测器链）
+│   │   │   ├── ChallengeDetector.java               # 检测器接口
+│   │   │   ├── ChallengeDetectorManager.java        # 管理器链，本身也是检测器
+│   │   │   ├── ChallengeScanner.java                # 可见作用域扫描（主文档 + 可见子 frame）
+│   │   │   ├── entity/ChallengeHit.java             # 命中结果：类型 / 检测器 / 依据 / frame 地址
+│   │   │   ├── enums/ChallengeType.java
+│   │   │   └── impl/                                # HumanVerificationDetector / CaptchaDetector
 │   │   ├── notifier/                                # 任务异常通知扩展点
 │   │   │   ├── TaskNotifier.java
 │   │   │   └── TaskNotifierSupport.java
