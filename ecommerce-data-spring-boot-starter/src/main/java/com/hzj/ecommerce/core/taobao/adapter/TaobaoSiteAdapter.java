@@ -9,7 +9,7 @@ import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.detector.ChallengeDetector;
-import com.hzj.playwright.core.detector.ChallengeDetectorManager;
+import com.hzj.playwright.core.detector.DetectorChains;
 import com.hzj.playwright.core.detector.entity.ChallengeHit;
 import com.hzj.playwright.core.detector.impl.CaptchaDetector;
 import com.hzj.playwright.core.detector.impl.HumanVerificationDetector;
@@ -18,6 +18,7 @@ import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
 import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.exception.PlaywrightStarterException;
+import com.hzj.playwright.provider.entity.DetectorConfig;
 import com.microsoft.playwright.Frame;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -122,12 +123,12 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     private final ChallengeDetector challengeDetector;
 
     /**
-     * 使用默认选择器与默认检测器链。
+     * 使用默认选择器与默认检测器开关。
      *
      * @param playwrightService 通用采集服务
      */
     public TaobaoSiteAdapter(PlaywrightService playwrightService) {
-        this(playwrightService, null, null);
+        this(playwrightService, null, null, null);
     }
 
     /**
@@ -140,9 +141,23 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     public TaobaoSiteAdapter(PlaywrightService playwrightService,
                              TaobaoSelectors selectors,
                              ChallengeDetector challengeDetector) {
+        this(playwrightService, selectors, challengeDetector, null);
+    }
+
+    /**
+     * 完整构造器：额外接收检测器开关，与 Starter 的全局配置保持同一套语义。
+     *
+     * @param detectorConfig 检测器开关，为空时按全开处理
+     */
+    public TaobaoSiteAdapter(PlaywrightService playwrightService,
+                             TaobaoSelectors selectors,
+                             ChallengeDetector challengeDetector,
+                             DetectorConfig detectorConfig) {
         super(playwrightService);
         this.selectors = selectors == null ? TaobaoSelectors.defaults() : selectors;
-        this.challengeDetector = challengeDetector == null ? buildDetector(this.selectors) : challengeDetector;
+        this.challengeDetector = challengeDetector == null
+                ? buildDetector(this.selectors, detectorConfig)
+                : challengeDetector;
     }
 
     @Override
@@ -916,20 +931,24 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     }
 
     /**
-     * 按淘宝的验证码特征构建检测器；关键词沿用 starter 默认值。
-     */
-    /**
-     * 按淘宝选择器里的校验特征组装检测器链：人机校验带站点特征，验证码用通用默认值。
+     * 按淘宝选择器里的校验特征组装检测链。
      *
-     * <p>顺序由检测器自身的 {@code order()} 决定：人机校验优先（淘宝绝大多数拦截是滑块 /
-     * punish 页），验证码作为兜底，避免图形验证码页漏判成「选择器失效」。</p>
+     * <p>只把「带站点特征的人机校验检测器」作为外部实现交给
+     * {@link DetectorChains}，验证码兜底仍由内置实现提供；两者是否生效统一受
+     * {@link DetectorConfig} 的开关控制，与全局配置保持同一套语义——
+     * 因此站点层不重复实现「开不开检测」的判断。</p>
+     *
+     * <p>顺序由检测器自身的 {@code order()} 决定：人机校验（10）优先，淘宝绝大多数拦截
+     * 是滑块 / punish 页；验证码（20）作为兜底，避免图形验证码页漏判成「选择器失效」。</p>
      */
-    private static ChallengeDetector buildDetector(TaobaoSelectors selectors) {
-        return ChallengeDetectorManager.of(
-                HumanVerificationDetector.builder()
-                        .selectors(selectors.getCaptchaSelectors())
-                        .urlPatterns(selectors.getCaptchaUrlPatterns())
-                        .build(),
-                CaptchaDetector.defaults());
+    private static ChallengeDetector buildDetector(TaobaoSelectors selectors, DetectorConfig config) {
+        ChallengeDetector siteHumanVerification = HumanVerificationDetector.builder()
+                .selectors(selectors.getHumanVerificationSelectors())
+                .urlPatterns(selectors.getCaptchaUrlPatterns())
+                .build();
+        ChallengeDetector siteCaptcha = CaptchaDetector.builder()
+                .selectors(selectors.getCaptchaSelectors())
+                .build();
+        return DetectorChains.build(config, List.of(siteHumanVerification, siteCaptcha));
     }
 }

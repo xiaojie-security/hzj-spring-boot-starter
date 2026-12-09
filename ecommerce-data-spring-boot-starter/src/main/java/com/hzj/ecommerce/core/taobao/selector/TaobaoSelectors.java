@@ -110,14 +110,16 @@ public class TaobaoSelectors {
     private String detailImageSelector = "img[class*=mainPic--], #J_ImgBooth, .tb-booth img, .main-img img";
 
     /**
-     * 验证码 / 滑块容器选择器，命中任意一个即判定为人机校验。
+     * 人机校验（滑块 / 风控弹窗）容器选择器，命中任意一个即判定为人机校验。
      *
      * <p>淘宝有两代风控弹层：老的 nc 滑块（{@code #nc_1_wrapper} / {@code .nc-container}）与
      * 新的 baxia 弹窗（{@code #baxia-dialog}）。两者都可能以 iframe 形式出现，
      * 因此这里同时保留 iframe 选择器；跨 frame 的文案判定由
      * {@code HumanVerificationDetector} 负责。</p>
+     *
+     * <p>Starter 的内置检测器不再携带任何站点选择器，这一组是淘宝自己的站点知识。</p>
      */
-    private List<String> captchaSelectors = new ArrayList<>(List.of(
+    private List<String> humanVerificationSelectors = new ArrayList<>(List.of(
             "#baxia-dialog",
             ".baxia-dialog",
             "#baxia-dialog-content",
@@ -126,8 +128,23 @@ public class TaobaoSelectors {
             "#nc_1_wrapper",
             ".nc-container",
             ".nc_scale",
-            "#nocaptcha",
-            "#J_CheckCode"));
+            "#nocaptcha"));
+
+    /**
+     * 验证码选择器：输入框、验证码图片与淘宝特有的 {@code #J_CheckCode}。
+     *
+     * <p>通用命名（{@code img[src*="captcha"]} 等）在这里显式列出，而不是依赖 Starter
+     * 的默认列表——站点换了检测器参数是替换而非追加，显式写出来才不会因为默认值调整而漏判。</p>
+     */
+    private List<String> captchaSelectors = new ArrayList<>(List.of(
+            "#J_CheckCode",
+            "#captcha",
+            "input[name*=\"captcha\"]",
+            "input[id*=\"captcha\"]",
+            "img[src*=\"captcha\"]",
+            "img[src*=\"verifycode\"]",
+            ".verify-code",
+            "[class*=\"captcha\"]"));
 
     /**
      * 验证码 URL 特征（大小写不敏感的包含匹配）。
