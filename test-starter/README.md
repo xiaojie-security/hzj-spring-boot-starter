@@ -142,9 +142,9 @@ ChallengeDetector taobaoChain = ChallengeDetectorManager.of(
                 .build(),
         CaptchaDetector.defaults());
 
-page.assertNoChallenge(taobaoChain);            // 命中抛 HumanChallengeException
-ChallengeHit hit = page.detectChallenge(taobaoChain);  // 只要结果（type / reason / frameUrl），不抛
-page.waitForHuman(taobaoChain, 120_000, 2_000);        // 原地等人工解开，超时才抛
+ChallengeHit hit = ChallengeGuard.detect(page.raw(), taobaoChain);   // 只要结果（type / reason / frameUrl），不抛
+ChallengeGuard.assertNone(page.raw(), taobaoChain);                 // 命中抛 HumanChallengeException
+ChallengeGuard.await(page.raw(), taobaoChain, 120_000, 2_000);      // 原地等人工解开，超时才抛
 ```
 
 淘宝 / 阿里系的滑块不是渲染在主文档里，而是把 `punish` 页面装进 `iframe`，所以只查主文档会漏判（最后报成「商品元素没匹配到」）。检测器会遍历所有 frame 逐帧判定，**但只认可见 frame**：验证通过后淘宝把 punish iframe 隐藏而非移除，隐藏 frame 的 `body.innerText` 仍能读到「请拖动下方滑块」，不过滤可见性就会在人工过完滑块后一直判「校验未解除」直到超时。

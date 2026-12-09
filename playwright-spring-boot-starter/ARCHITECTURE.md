@@ -380,6 +380,7 @@ public class WecomTaskNotifier implements TaskNotifier {
 | `HumanVerificationDetector` | 人机校验（滑块 / 点选 / punish 风控页），跨 frame 判定；内置只有跨站点文案，**不含任何站点选择器** |
 | `CaptchaDetector` | 验证码（图形 / 短信 / 报错提示）；同上，选择器只留跨站点命名 |
 | `ChallengeDetectorManager` | 检测的唯一执行入口：按 `order()` 依次执行，首个命中即返回；自身也实现检测器接口（组合模式） |
+| `ChallengeGuard` | 页面之外的执行入口：`detect` / `assertNone` / `await`，负责轮询等人工。**`PlaywrightPage` 不参与检测** |
 | `ChallengeHit` | 命中结果：`type` + `detector` + `reason` + `frameUrl`（已去 query） |
 
 **特征归属**：`#nc_1_wrapper` / `#baxia-dialog` / `iframe[src*="punish"]` / `#J_CheckCode` 这类
@@ -400,17 +401,20 @@ ChallengeDetector taobaoChain = ChallengeDetectorManager.of(
                 .build(),
         CaptchaDetector.defaults());
 
-page.assertNoChallenge(taobaoChain);                    // 命中抛 HumanChallengeException
-ChallengeHit hit = page.detectChallenge(taobaoChain);   // 只要结果，不抛
-page.waitForHuman(taobaoChain, 120_000, 2_000);         // 原地等人工解开验证，超时抛异常
+ChallengeHit hit = ChallengeGuard.detect(page.raw(), taobaoChain);   // 只要结果，不抛
+ChallengeGuard.assertNone(page.raw(), taobaoChain);                 // 命中抛 HumanChallengeException
+ChallengeGuard.await(page.raw(), taobaoChain, 120_000, 2_000);      // 原地等人工解开，超时抛异常
 ```
+
+`PlaywrightPage` **不认识任何检测器**：它只负责导航、交互、采集、截图与 `storageState`，
+通过 `raw()` 交出原生 `Page`。检测的触发时机、等待时长、命中后的动作全部由业务层决定。
 
 Spring 链路里由 `PlaywrightConfiguration` 用构造器装配唯一一条链 Bean：容器内所有
 `ChallengeDetector` Bean 自动进链（外部扩展只需实现接口并注册 Bean），内置两个检测器是否
 参与由 `PlaywrightStaticConfig.detector` 的开关决定（`enabled` / `humanVerification` /
 `captcha`，关闭则不注入），链条本身由 `DetectorChains.build` 统一组装。
-`PlaywrightPage` 只依赖检测器接口，不认识任何具体策略；不传检测器时用装配层注入的默认链，
-两者都没有就不检测。
+检测能力不进入页面对象：业务层拿 `page.raw()` 调 `ChallengeGuard`，或直接调
+`ChallengeDetectorManager.detect`；不传检测器就不检测，不存在页面内藏的默认值。
 
 容器内所有 `ChallengeDetector` Bean 会被自动收进 `playwrightChallengeDetectorManager`，新增校验形态只需加一个 Bean：
 
@@ -427,7 +431,7 @@ ChallengeDetector mySiteDetector() {
 
 **判定顺序**：主文档 URL → 可见子 frame URL → 可见 iframe 的 `src` → 选择器 → 可见文案。越靠前越便宜、越确定，命中即返回。
 
-**日志节流**：`waitForHuman` 每 2 秒轮询一次，只在「命中原因变化」或「距上次打印 ≥ 10 秒」时打 warn，并带上剩余秒数、检测器名称与脱敏 frame 地址。
+**日志节流**：`ChallengeGuard.await` 每 2 秒轮询一次，只在「命中原因变化」或「距上次打印 ≥ 10 秒」时打 warn，并带上剩余秒数、检测器名称与脱敏 frame 地址。
 
 **人工接管 vs 重试**：这两件事不能混。`RETRY_WAIT` 重试会**新建上下文**，人工刚解开的验证票据（cookie / 验证凭证）随之上丢，等于白解。真正的「暂停 → 通知 → 人工处理 → 继续」要用 `humanWaitMillis`：
 
@@ -439,7 +443,7 @@ PlaywrightTaskOptions options = PlaywrightTaskOptions.humanWait(Duration.ofSecon
 
 ```
 打开页面 → 检测到校验（可选跨 frame）→ 通知运营「请在浏览器里拖动滑块」
-→ page.waitForHuman 每 2 秒轮询一次，页面与上下文保持不动
+→ ChallengeGuard.await 每 2 秒轮询一次，页面与上下文保持不动
 → 人工解开 → 校验消失 → 继续等待列表元素 → 正常采集
 → 等待超时 → 抛 HumanChallengeException（附最后命中的原因），任务失败
 ```
@@ -468,8 +472,10 @@ PlaywrightPageTaskOptions options = PlaywrightPageTaskOptions.builder()
 
 PaginationResult<Item> result = service.paginate(options,
         pageNo -> "https://example.com/search?q=耳机&page=" + pageNo,       // 站点知识
-        (page, pageNo) -> page.assertNoChallenge(chain)                     // 单页知识
-                .extract(".item").stream().map(Item::from).toList());
+        (page, pageNo) -> {                                                // 单页知识
+            ChallengeGuard.assertNone(page.raw(), chain);
+            return page.extract(".item").stream().map(Item::from).toList();
+        });
 ```
 
 三条约定：
