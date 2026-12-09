@@ -17,6 +17,7 @@ import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.provider.entity.CdpConfig;
 import com.hzj.test.dto.DetailRequest;
+import com.hzj.test.dto.PagesDetailRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.StringUtils;
@@ -57,11 +58,6 @@ public class TaobaoController {
      * 分页接口默认页间隔：2 秒，避免高频访问。
      */
     private static final long DEFAULT_PAGE_INTERVAL_MILLIS = 2000;
-
-    /**
-     * 组合采集默认每页补几条详情：详情页单条 ≈9 秒，默认值保证一次请求能在几分钟内返回。
-     */
-    private static final int DEFAULT_MAX_DETAIL_PER_PAGE = TaobaoDetailOptions.DEFAULT_MAX_PER_PAGE;
 
     /**
      * 详情页地址前缀，用于按 itemId 直接拼地址。
@@ -159,6 +155,11 @@ public class TaobaoController {
     /**
      * 分页采集列表，并对每项补采详情（一次调用拿到「列表 + 详情」）。
      *
+     * <p><b>为什么是 POST + JSON body</b>：这里一开详情就有十几个开关，且
+     * {@code cdpEndpoint} 带 {@code ://}、{@code keyword} 还可能含空格与中文，
+     * 塞进 query string 需要逐层编码，每加一个开关都得改接口签名。放进 body 后
+     * 这些都是普通字符，未传的字段自动取 {@link PagesDetailRequest} 上的默认值。</p>
+     *
      * <p><b>默认只补前 10 条详情、且不采图文详情</b>：详情页每条实测 ≈9 秒，
      * 44 条/页就是 6 分钟以上，全量补采会把一次 HTTP 请求拖到几小时。
      * 要全量就传 {@code maxDetailPerPage=0}，要图文详情传 {@code fetchDescImages=true}（每条再 +6 秒）。</p>
@@ -169,48 +170,32 @@ public class TaobaoController {
      *
      * <p>命中人机校验时详情会被跳过并标 {@code detailError=challenge:...}，
      * 列表数据照常返回；人工解开后用 {@code /taobao/detail} 按 itemId 补即可。</p>
+     *
+     * @param request 组合采集请求体，{@code keyword} 必填
+     * @return 采集结果、断点信息与每条列表项及其详情
      */
-    @GetMapping("/pages-detail")
-    public Object pagesWithDetail(@RequestParam("keyword") String keyword,
-                                  @RequestParam(value = "startPage", defaultValue = "1") int startPage,
-                                  @RequestParam(value = "endPage", defaultValue = "2") int endPage,
-                                  @RequestParam(value = "pageIntervalMs", defaultValue = "2000")
-                                  long pageIntervalMs,
-                                  @RequestParam(value = "stopOnEmptyPage", defaultValue = "true")
-                                  boolean stopOnEmptyPage,
-                                  @RequestParam(value = "maxDetailPerPage",
-                                          defaultValue = "" + DEFAULT_MAX_DETAIL_PER_PAGE)
-                                  int maxDetailPerPage,
-                                  @RequestParam(value = "maxDetailTotal", defaultValue = "0")
-                                  int maxDetailTotal,
-                                  @RequestParam(value = "fetchDescImages", defaultValue = "false")
-                                  boolean fetchDescImages,
-                                  @RequestParam(value = "detailRetries", defaultValue = "0")
-                                  int detailRetries,
-                                  @RequestParam(value = "stopOnChallenge", defaultValue = "true")
-                                  boolean stopOnChallenge,
-                                  @RequestParam(value = "stopOnLoginRequired", defaultValue = "true")
-                                  boolean stopOnLoginRequired,
-                                  @RequestParam(value = "detailIntervalMs", defaultValue = "0")
-                                  long detailIntervalMs,
-                                  @RequestParam(value = "humanWaitSeconds", defaultValue = "90")
-                                  long humanWaitSeconds,
-                                  @RequestParam(value = "cdpEndpoint", required = false) String cdpEndpoint) {
+    @PostMapping("/pages-detail")
+    public Object pagesWithDetail(@RequestBody PagesDetailRequest request) {
+        String keyword = request.getKeyword();
+        if (!StringUtils.hasText(keyword)) {
+            log.warn("淘宝分页+详情参数不合法: keyword 为空");
+            return invalidRequestBody("keyword 不能为空");
+        }
         PlaywrightPageTaskOptions pageOptions = PlaywrightPageTaskOptions.builder()
-                .startPage(startPage)
-                .endPage(endPage)
-                .pageInterval(pageIntervalMs)
-                .stopOnEmptyPage(stopOnEmptyPage)
-                .taskOptions(taskOptions(humanWaitSeconds, cdpEndpoint))
+                .startPage(request.getStartPage())
+                .endPage(request.getEndPage())
+                .pageInterval(request.getPageIntervalMs())
+                .stopOnEmptyPage(request.isStopOnEmptyPage())
+                .taskOptions(taskOptions(request.getHumanWaitSeconds(), request.getCdpEndpoint()))
                 .build();
         TaobaoDetailOptions detailOptions = TaobaoDetailOptions.builder()
-                .maxPerPage(maxDetailPerPage)
-                .maxTotal(maxDetailTotal)
-                .fetchDescImages(fetchDescImages)
-                .detailRetries(detailRetries)
-                .stopOnChallenge(stopOnChallenge)
-                .stopOnLoginRequired(stopOnLoginRequired)
-                .intervalMillis(detailIntervalMs)
+                .maxPerPage(request.getMaxDetailPerPage())
+                .maxTotal(request.getMaxDetailTotal())
+                .fetchDescImages(request.isFetchDescImages())
+                .detailRetries(request.getDetailRetries())
+                .stopOnChallenge(request.isStopOnChallenge())
+                .stopOnLoginRequired(request.isStopOnLoginRequired())
+                .intervalMillis(request.getDetailIntervalMs())
                 .build();
         PaginationResult<ProductWithDetail> result =
                 siteAdapter.searchPagesWithDetail(keyword, pageOptions, detailOptions);
@@ -237,7 +222,7 @@ public class TaobaoController {
         body.put("detailFailed", failed);
         body.put("detailNeedsHuman", needHuman);
         body.put("detailNeedsLogin", needLogin);
-        body.put("maxDetailPerPage", maxDetailPerPage);
+        body.put("maxDetailPerPage", request.getMaxDetailPerPage());
         body.put("errorType", result.getErrorType());
         body.put("errorMessage", result.getErrorMessage());
         body.put("pages", result.getPages());
