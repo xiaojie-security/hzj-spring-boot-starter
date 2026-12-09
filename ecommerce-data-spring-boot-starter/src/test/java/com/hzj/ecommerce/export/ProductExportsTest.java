@@ -55,7 +55,7 @@ class ProductExportsTest {
         assertThat(table.cell(0, 3)).isEqualTo(new BigDecimal("6999.00"));
         assertThat(table.cell(0, 6)).isEqualTo(12000L);
         // 标签去重后按分隔符压平
-        assertThat(table.cell(0, 12)).isEqualTo("包邮 | 自营");
+        assertThat(table.cell(0, 12)).isEqualTo("【包邮】【自营】");
         assertThat(table.cell(0, 15)).isEqualTo(2);
         // 采集时间在这一层就格式化成可读文本
         assertThat(table.cell(0, 16)).asString()
@@ -154,7 +154,7 @@ class ProductExportsTest {
         // 图集去重
         assertThat(cell(table, "图集")).isEqualTo("https://img/1.jpg | https://img/2.jpg");
         // 规格参数丢掉空值后压平
-        assertThat(cell(table, "规格参数")).isEqualTo("品牌=华为 | 型号=Mate 90 Pro");
+        assertThat(cell(table, "规格参数")).isEqualTo("【品牌=华为】【型号=Mate 90 Pro】");
         assertThat(cell(table, "SKU数")).isEqualTo(3);
         assertThat(cell(table, "最低价")).isEqualTo(new BigDecimal("6999.00"));
         assertThat(cell(table, "最高价")).isEqualTo(new BigDecimal("8999.00"));
@@ -214,14 +214,14 @@ class ProductExportsTest {
         ExportTable table = ProductExports.detail(detail);
 
         assertThat(cell(table, "规格维度"))
-                .isEqualTo("机身颜色=亚麻灰/零度白 | 存储容量=12GB+512GB");
+                .isEqualTo("【机身颜色=亚麻灰/零度白】【存储容量=12GB+512GB】");
         assertThat(cell(table, "SKU明细"))
-                .isEqualTo("亚麻灰 / 512GB=6999.00(库存200) | 零度白 / 512GB=6999.00(无货)");
+                .isEqualTo("【亚麻灰 / 512GB=6999.00(库存200)】【零度白 / 512GB=6999.00(无货)】");
         assertThat(cell(table, "评价数量")).isEqualTo(4000L);
         assertThat(cell(table, "评价数量文案")).isEqualTo("4000+");
         assertThat(cell(table, "好评率")).isEqualTo("近3个月好评率高达98.0%");
-        assertThat(cell(table, "评价标签")).isEqualTo("使用体验很棒883");
-        assertThat(cell(table, "店铺评分")).isEqualTo("物流服务=4.9");
+        assertThat(cell(table, "评价标签")).isEqualTo("【使用体验很棒883】");
+        assertThat(cell(table, "店铺评分")).isEqualTo("【物流服务=4.9】");
         assertThat(cell(table, "运费")).isEqualTo("顺丰包邮");
         assertThat(cell(table, "总库存")).isEqualTo(234L);
         assertThat(cell(table, "图文详情图数")).isEqualTo(2);
@@ -328,6 +328,36 @@ class ProductExportsTest {
         String longName = ProductExports.withDetailsOf("超".repeat(30), List.of()).name();
         assertThat(longName).isEqualTo("商品+详情-" + "超".repeat(20));
         assertThat(longName.length()).isLessThanOrEqualTo(31);
+    }
+
+    @Test
+    void shouldWrapStructuredSegmentsButKeepUrlListsPlain() {
+        ProductDetail detail = ProductDetail.builder()
+                .title("两种拼法")
+                .tags(List.of("包邮", "自营", "包邮"))
+                .images(List.of("https://img/1.jpg", "https://img/2.jpg"))
+                .videos(List.of("https://video/1.mp4"))
+                .build();
+
+        ExportTable table = ProductExports.detail(detail);
+
+        // 结构化段：去重 + 【】包裹
+        assertThat(cell(table, "标签")).isEqualTo("【包邮】【自营】");
+        // URL 列表仍用 | 分隔
+        assertThat(cell(table, "图集")).isEqualTo("https://img/1.jpg | https://img/2.jpg");
+        // 单个 URL 必须是纯地址，带上括号 Excel 就不再识别成可点击链接
+        assertThat(cell(table, "视频")).isEqualTo("https://video/1.mp4");
+    }
+
+    @Test
+    void segmentsShouldStayUnambiguousWhenValueContainsSeparator() {
+        // 值里出现 "|" 也不影响边界：段自带起止，不用靠分隔符猜
+        ProductDetail detail = ProductDetail.builder()
+                .tags(List.of("满300减|50", "包邮"))
+                .build();
+
+        assertThat(cell(ProductExports.detail(detail), "标签"))
+                .isEqualTo("【满300减|50】【包邮】");
     }
 
     @Test

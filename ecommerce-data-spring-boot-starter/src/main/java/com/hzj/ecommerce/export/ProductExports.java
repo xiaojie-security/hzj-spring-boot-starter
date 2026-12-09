@@ -29,6 +29,17 @@ import java.util.Set;
  * <p>列的顺序就是导出文件的列顺序，调整顺序只改这里的常量。空值统一保留 {@code null}，
  * 由格式层决定"空单元格"怎么写（CSV 空串、Excel 空格、JSON {@code null}）。</p>
  *
+ * <h2>单元格里的多值怎么拼</h2>
+ * <p>分两种，看值的性质：</p>
+ * <ul>
+ *     <li><b>结构化段用【】包裹</b>（标签、规格维度、规格参数、SKU 明细、店铺评分、评价标签）：
+ *         {@code 【包邮】【自营】}。这些值内部常含空格、{@code /}、{@code =}、{@code (库存200)}，
+ *         靠分隔符划边界时肉眼和脚本都得猜"分隔符有没有出现在值里"；包裹式每段自带起止，
+ *         不存在这个歧义。</li>
+ *     <li><b>URL 列表用 {@code |} 分隔</b>（图集、图文详情图、视频）：单元格里是纯地址时
+ *         Excel 才会自动识别成可点击链接，套上【】就点不动了，复制出来还得手工去括号。</li>
+ * </ul>
+ *
  * <p>本类是纯静态工厂，不持有状态、不依赖 Spring，方便在任意场合直接调用。</p>
  */
 public final class ProductExports {
@@ -58,7 +69,26 @@ public final class ProductExports {
     private static final DateTimeFormatter TIME_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
 
+    /**
+     * 单元格内多值之间的分隔符，<b>只用于 URL 列表</b>（图集、图文详情图、视频）。
+     *
+     * <p>这里刻意不用【】：单个 URL 时要保持单元格本身是纯地址，Excel 才会自动识别成
+     * 可点击链接，复制出来也不带多余字符。多张图时本来就不是合法 URL，分隔符不影响。</p>
+     *
+     * <p>其余多值字段（标签、规格维度、SKU 明细、店铺评分、评价标签、规格参数）
+     * 一律用【】逐段包裹，见 {@link #segments}。</p>
+     */
     private static final String LIST_SEPARATOR = " | ";
+
+    /**
+     * 结构化段的左边界。
+     */
+    private static final String SEGMENT_START = "【";
+
+    /**
+     * 结构化段的右边界。
+     */
+    private static final String SEGMENT_END = "】";
 
     /**
      * 列表字段的前缀，用于在宽表里标明这一列来自搜索结果卡片。
@@ -354,7 +384,7 @@ public final class ProductExports {
                 blankToNull(item.getLocation()),
                 blankToNull(item.getBrand()),
                 blankToNull(item.getCategory()),
-                join(item.getTags()),
+                joinSegments(item.getTags()),
                 blankToNull(item.getUrl()),
                 blankToNull(item.getImageUrl()),
                 item.getPageNo(),
@@ -380,7 +410,7 @@ public final class ProductExports {
                 blankToNull(detail.getCategory()),
                 blankToNull(detail.getLocation()),
                 blankToNull(detail.getFreight()),
-                join(detail.getTags()),
+                joinSegments(detail.getTags()),
                 specDimensions(detail.getSpecDimensions()),
                 flat(detail.getAttributes()),
                 skus.size(),
@@ -393,19 +423,19 @@ public final class ProductExports {
                 blankToNull(detail.getReviewCountText()),
                 blankToNull(detail.getFavorableRate()),
                 reviewTags(detail.getReviewTags()),
-                join(detail.getImages()),
-                join(descImages),
+                joinUrls(detail.getImages()),
+                joinUrls(descImages),
                 descImages.size(),
-                join(detail.getVideos()),
+                joinUrls(detail.getVideos()),
                 blankToNull(detail.getUrl()),
                 time(detail.getCrawledAt()));
     }
 
     /**
-     * 规格维度压成 {@code 机身颜色=亚麻灰/零度白 | 存储容量=12GB+512GB/1TB}。
+     * 规格维度压成 {@code 【机身颜色=亚麻灰/零度白】【存储容量=12GB+512GB/1TB】}。
      *
-     * <p>用 {@code /} 分隔维度内的取值、{@code |} 分隔维度，是因为值本身常含空格
-     * （{@code 12GB+512GB}），用空格分隔会读不出边界。</p>
+     * <p>维度内取值用 {@code /} 分隔、每个维度用【】包裹：值本身常含空格
+     * （{@code 12GB+512GB}）和 {@code /}，靠分隔符划边界会读不准。</p>
      */
     private static String specDimensions(List<ProductDetail.SpecDimension> dimensions) {
         if (dimensions == null || dimensions.isEmpty()) {
@@ -426,11 +456,11 @@ public final class ProductExports {
             }
             parts.add(dimension.getName().trim() + "=" + String.join("/", values));
         }
-        return parts.isEmpty() ? null : String.join(LIST_SEPARATOR, parts);
+        return segments(parts);
     }
 
     /**
-     * SKU 明细压成 {@code 亚麻灰/512GB=6999(库存200)}。
+     * SKU 明细压成 {@code 【亚麻灰/512GB=6999(库存200)】【零度白/512GB=6999(无货)】}。
      *
      * <p>无货的 SKU 在规格后标「无货」而不是省略库存数字——省略之后
      * 与「页面没给库存」无法区分。</p>
@@ -456,11 +486,11 @@ public final class ProductExports {
             }
             parts.add(line.toString());
         }
-        return parts.isEmpty() ? null : String.join(LIST_SEPARATOR, parts);
+        return segments(parts);
     }
 
     /**
-     * 店铺评分压成 {@code 宝贝描述=4.8 | 卖家服务=4.8 | 物流服务=4.9}。
+     * 店铺评分压成 {@code 【宝贝描述=4.8】【卖家服务=4.8】【物流服务=4.9】}。
      */
     private static String shopScores(List<ProductDetail.ShopScore> scores) {
         if (scores == null || scores.isEmpty()) {
@@ -473,11 +503,11 @@ public final class ProductExports {
             }
             parts.add(score.getTitle().trim() + "=" + (score.getScore() == null ? "" : score.getScore()));
         }
-        return parts.isEmpty() ? null : String.join(LIST_SEPARATOR, parts);
+        return segments(parts);
     }
 
     /**
-     * 评价标签压成 {@code 使用体验很棒883 | 外形外观好看620}。
+     * 评价标签压成 {@code 【使用体验很棒883】【外形外观好看620】}。
      */
     private static String reviewTags(List<ProductDetail.ReviewTag> tags) {
         if (tags == null || tags.isEmpty()) {
@@ -492,7 +522,7 @@ public final class ProductExports {
                     ? tag.getName().trim()
                     : tag.getName().trim() + tag.getCount());
         }
-        return parts.isEmpty() ? null : String.join(LIST_SEPARATOR, parts);
+        return segments(parts);
     }
 
     /**
@@ -523,11 +553,48 @@ public final class ProductExports {
     }
 
     /**
-     * 集合压成单元格文本，同时去重并保持顺序（平台常给出重复的标签或同一张图的不同尺寸）。
+     * 把若干片段拼成单元格文本，每段用【】包住：{@code 【包邮】【自营】}。
+     *
+     * <p>为什么不用分隔符而用包裹：值里本来就常出现空格、{@code /}、{@code =}、
+     * {@code (库存200)} 这类字符，靠 {@code  |  } 划边界时，肉眼和脚本都得先猜
+     * "分隔符有没有出现在值里"。包裹式的好处是<b>每段自带起止</b>，
+     * 值里出现分隔符也不影响判断，从任意位置往左找到最近的【就是这一段的开头。</p>
+     *
+     * <p>兼容性提醒：值本身若含【】不会被改写（不静默篡改数据），
+     * 这种极少见的情况下边界会退化成"以【为起点"的弱约束。</p>
      */
-    private static String join(Collection<String> values) {
-        if (values == null || values.isEmpty()) {
+    private static String segments(List<String> parts) {
+        if (parts == null || parts.isEmpty()) {
             return null;
+        }
+        StringBuilder text = new StringBuilder(parts.size() * 16);
+        for (String part : parts) {
+            text.append(SEGMENT_START).append(part).append(SEGMENT_END);
+        }
+        return text.toString();
+    }
+
+    /**
+     * 集合压成【】包裹的段，同时去重并保持顺序（平台常给出重复的标签）。
+     */
+    private static String joinSegments(Collection<String> values) {
+        return segments(distinct(values));
+    }
+
+    /**
+     * 集合压成以 {@code |} 分隔的文本，用于 URL 列表。
+     */
+    private static String joinUrls(Collection<String> values) {
+        List<String> parts = distinct(values);
+        return parts.isEmpty() ? null : String.join(LIST_SEPARATOR, parts);
+    }
+
+    /**
+     * 去空白、去重、保持首次出现顺序。
+     */
+    private static List<String> distinct(Collection<String> values) {
+        if (values == null || values.isEmpty()) {
+            return List.of();
         }
         Set<String> distinct = new LinkedHashSet<>();
         for (String value : values) {
@@ -535,11 +602,11 @@ public final class ProductExports {
                 distinct.add(value.trim());
             }
         }
-        return distinct.isEmpty() ? null : String.join(LIST_SEPARATOR, distinct);
+        return new ArrayList<>(distinct);
     }
 
     /**
-     * 规格参数压成 {@code 键=值 | 键=值}，保持插入顺序。
+     * 规格参数压成 {@code 【品牌=华为】【型号=Mate 90 Pro】}，保持插入顺序。
      */
     private static String flat(Map<String, String> values) {
         if (values == null || values.isEmpty()) {
@@ -551,7 +618,7 @@ public final class ProductExports {
                 pairs.add(key.trim() + "=" + value.trim());
             }
         });
-        return pairs.isEmpty() ? null : String.join(LIST_SEPARATOR, pairs);
+        return segments(pairs);
     }
 
     private static BigDecimal minSkuPrice(List<ProductDetail.Sku> skus) {
