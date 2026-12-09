@@ -8,6 +8,7 @@ import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
 import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
 import com.hzj.ecommerce.domain.entity.ProductDetail;
 import com.hzj.ecommerce.domain.entity.ProductItem;
+import com.hzj.ecommerce.domain.entity.ProductWithDetail;
 import com.hzj.playwright.core.detector.challenge.ChallengeDetector;
 import com.hzj.playwright.core.detector.challenge.ChallengeGuard;
 import com.hzj.playwright.core.detector.challenge.entity.ChallengeHit;
@@ -29,6 +30,7 @@ import org.slf4j.LoggerFactory;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -244,6 +246,198 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     @Override
     public PaginationResult<ProductItem> searchPages(String keyword, int startPage, int endPage) {
         return searchPages(keyword, PlaywrightPageTaskOptions.of(startPage, endPage));
+    }
+
+    /**
+     * 分页采集列表并逐项补采详情，范围取默认值（每页 10 条、不采图文详情）。
+     *
+     * @param keyword 关键词
+     * @param options 分页选项，可为空（等价于只采第 1 页）
+     * @return 带详情的采集结果与断点信息
+     */
+    public PaginationResult<ProductWithDetail> searchPagesWithDetail(String keyword,
+                                                                     PlaywrightPageTaskOptions options) {
+        return searchPagesWithDetail(keyword, options, TaobaoDetailOptions.defaults());
+    }
+
+    /**
+     * 分页采集列表并逐项补采详情 —— 淘宝专属的增强方法，不在 {@code SiteAdapter} 契约里。
+     *
+     * <p>与 {@link #searchPages} 的唯一差异是在<b>去重后</b>的列表上再跑一遍
+     * {@link #attachDetails}：翻页、断点、重试、空页停止全部沿用同一套骨架，
+     * 所以详情采失败<b>不会</b>让某一页变成失败页，也不会让断点往回推。</p>
+     *
+     * <p>细节说明：</p>
+     * <ul>
+     *     <li>详情复用<b>同一个页面</b>顺序导航，不新建 page —— 翻页本来靠地址而不是点击，
+     *         列表数据在离开前已解析成 {@link ProductItem}，导航走不会丢数据；</li>
+     *     <li>返回条数与本页列表条数一致：没补详情的条目保留 {@code detail == null}，
+     *         补失败的保留 {@code detailError}；</li>
+     *     <li>默认每页只补 10 条、不采图文详情，见 {@link TaobaoDetailOptions}。</li>
+     * </ul>
+     *
+     * @param keyword 关键词
+     * @param options 分页选项，可为空（等价于只采第 1 页）
+     * @param detailOptions 详情配置，为空时取默认值
+     * @return 带详情的采集结果与断点信息
+     */
+    public PaginationResult<ProductWithDetail> searchPagesWithDetail(String keyword,
+                                                                     PlaywrightPageTaskOptions options,
+                                                                     TaobaoDetailOptions detailOptions) {
+        TaobaoDetailOptions effective = detailOptions == null
+                ? TaobaoDetailOptions.defaults()
+                : detailOptions;
+        Set<String> seen = new HashSet<>();
+        PlaywrightTaskOptions taskOptions = options == null ? null : options.getTaskOptions();
+        AtomicInteger filledTotal = new AtomicInteger();
+        PaginationResult<ProductWithDetail> result = playwrightService.paginate(options,
+                pageNo -> searchUrl(keyword, pageNo),
+                (page, pageNo) -> attachDetails(page,
+                        retainNew(parseCurrentPage(page, pageNo, taskOptions), seen),
+                        taskOptions, effective, filledTotal));
+        long detailRows = result.getItems().stream().filter(ProductWithDetail::hasDetail).count();
+        long failedRows = result.getItems().stream().filter(ProductWithDetail::detailFailed).count();
+        log.info("淘宝分页+详情完成: keyword={}, 列表 {} 条, 详情 {} 条, 失败 {} 条, 耗时 {} ms",
+                keyword, result.getItems().size(), detailRows, failedRows, result.getCostMillis());
+        return result;
+    }
+
+    /**
+     * 对一页列表逐条补采详情。包内可见，便于用 Mock 页面做单测。
+     *
+     * <p><b>三条硬约束：</b></p>
+     * <ol>
+     *     <li><b>异常一律不外抛</b>：分页骨架把 collector 的异常当作整页失败并重试，
+     *         详情失败若抛出去，会导致重复采列表页、断点回退。失败只写进 {@code detailError}；</li>
+     *     <li><b>返回条数与入参条数一致</b>：没采详情的条目也保留（{@code detail == null}），
+     *         否则调用方无法区分「这页只有 3 件」和「这页 10 件里补了 3 件」；</li>
+     *     <li><b>命中人机校验 / 登录失效默认停本页剩余条目</b>：逐条硬等人工会雪崩、
+     *         每条撞登录页只是重复白等，停掉后由调用方按 itemId 事后补采更可控。</li>
+     * </ol>
+     *
+     * @param page        当前页面（列表页已解析完毕，可安全导航走）
+     * @param items       本页列表数据
+     * @param taskOptions 任务选项，可为空
+     * @param options     详情配置
+     * @param filledTotal 跨页累计的已补条数，由调用方持有
+     * @return 与 {@code items} 等长的组合结果
+     */
+    List<ProductWithDetail> attachDetails(PlaywrightPage page, List<ProductItem> items,
+                                          PlaywrightTaskOptions taskOptions,
+                                          TaobaoDetailOptions options, AtomicInteger filledTotal) {
+        List<ProductWithDetail> rows = new ArrayList<>(items.size());
+        int attemptedInPage = 0;
+        int successInPage = 0;
+        boolean stopRest = false;
+        for (ProductItem item : items) {
+            ProductWithDetail row = new ProductWithDetail(item);
+            rows.add(row);
+            String url = item == null ? null : item.getUrl();
+            if (url == null || url.isBlank() || stopRest
+                    || !options.allowsMore(attemptedInPage, filledTotal.get())) {
+                continue;
+            }
+            if (attemptedInPage > 0 && !sleep(options.getIntervalMillis())) {
+                Thread.currentThread().interrupt();
+                row.setDetailError("interrupted: 等待详情采集间隔时线程被中断");
+                stopRest = true;
+                continue;
+            }
+            long startedAt = System.currentTimeMillis();
+            try {
+                stopRest = collectOneDetail(page, url, taskOptions, options, row);
+            } finally {
+                row.setDetailCostMillis(System.currentTimeMillis() - startedAt);
+            }
+            // 额度按「尝试」计数：失败也占一次，否则一页全失败时会一路打到第 44 条
+            attemptedInPage++;
+            filledTotal.incrementAndGet();
+            if (row.hasDetail()) {
+                successInPage++;
+            }
+        }
+        if (attemptedInPage < rows.size()) {
+            log.info("本页详情补采: 尝试 {}/{} 条，成功 {} 条（maxPerPage={}, maxTotal={}）",
+                    attemptedInPage, rows.size(), successInPage,
+                    options.getMaxPerPage(), options.getMaxTotal());
+        }
+        return rows;
+    }
+
+    /**
+     * 采一条详情，把结果写进 {@code row}，并返回「是否要停掉本页剩余条目」。
+     *
+     * <p>三类失败的处置不同，这是本方法存在的理由：</p>
+     * <ul>
+     *     <li><b>登录失效</b>：后面每条都会重定向到登录页，重试无意义，按配置整体停；</li>
+     *     <li><b>人机校验</b>：人工等待是每条 90 秒，按配置整体停，人工解开后按 itemId 补采；</li>
+     *     <li><b>其它异常</b>（{@code ERR_ABORTED}、瞬时白屏）：可重试，次数由
+     *         {@link TaobaoDetailOptions#getDetailRetries()} 控制。</li>
+     * </ul>
+     *
+     * @return true 表示本页剩余条目应跳过详情采集
+     */
+    private boolean collectOneDetail(PlaywrightPage page, String url, PlaywrightTaskOptions taskOptions,
+                                     TaobaoDetailOptions options, ProductWithDetail row) {
+        int attempts = 1;
+        while (true) {
+            try {
+                row.setDetail(fillDetail(page, url, taskOptions, options.isFetchDescImages()));
+                row.setDetailError(null);
+                return false;
+            } catch (TaobaoLoginRequiredException e) {
+                row.setDetailError("login-required: " + e.getMessage());
+                log.warn("详情采集命中登录失效，url={}", maskUrl(url));
+                return options.isStopOnLoginRequired();
+            } catch (HumanChallengeException e) {
+                row.setDetailError("challenge: " + e.getReason());
+                log.warn("详情采集命中人机校验，url={}: {}", maskUrl(url), e.getReason());
+                return options.isStopOnChallenge();
+            } catch (RuntimeException e) {
+                if (attempts >= options.maxAttemptsPerItem()) {
+                    row.setDetailError(e.getClass().getSimpleName() + ": " + e.getMessage());
+                    log.warn("详情采集失败（第 {} 次，不再重试），url={}: {}",
+                            attempts, maskUrl(url), e.getMessage());
+                    return false;
+                }
+                log.warn("详情采集失败（第 {}/{} 次），{} ms 后重试: url={}, {}",
+                        attempts, options.maxAttemptsPerItem(), options.getIntervalMillis(),
+                        maskUrl(url), e.getMessage());
+                attempts++;
+                if (!sleep(options.getIntervalMillis())) {
+                    Thread.currentThread().interrupt();
+                    row.setDetailError("interrupted: 等待详情重试间隔时线程被中断");
+                    return true;
+                }
+            }
+        }
+    }
+
+    /**
+     * 等待指定毫秒；线程被中断时返回 false，由调用方恢复中断标志。
+     */
+    private static boolean sleep(long millis) {
+        if (millis <= 0) {
+            return true;
+        }
+        try {
+            Thread.sleep(millis);
+            return true;
+        } catch (InterruptedException e) {
+            log.warn("等待详情采集间隔期间线程被中断，停止本页剩余详情采集");
+            return false;
+        }
+    }
+
+    /**
+     * 去掉 query，日志里不带 token 与跟踪参数。
+     */
+    private static String maskUrl(String url) {
+        if (url == null) {
+            return "未知地址";
+        }
+        int index = url.indexOf('?');
+        return index < 0 ? url : url.substring(0, index) + "?…";
     }
 
     /**
@@ -471,36 +665,53 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      */
     @Override
     public ProductDetail detail(String url, PlaywrightTaskOptions taskOptions) {
-        Function<PlaywrightPage, ProductDetail> action = page -> {
-            page.open(url);
-            // 详情页同样要遵守任务级人工接管选项，否则带 humanWait 的调用仍会在滑块前直接失败
-            assertHumanGate(page, taskOptions);
-            ProductDetail detail = new ProductDetail();
-            applySource(detail, null);
-            detail.setUrl(page.url());
-            detail.setItemId(itemIdFromUrl(page.url()));
-
-            TaobaoDetailParser.Parsed parsed = TaobaoDetailParser.enrich(
-                    jsString(page, TaobaoDetailScripts.EXTRACT_DATA), detail);
-
-            fillFromDom(page, detail);
-
-            TaobaoDetailParser.fillAttributes(
-                    jsString(page, TaobaoDetailScripts.EXTRACT_PARAMS), detail);
-
-            if (detail.getReviewCountText() == null) {
-                TaobaoDetailParser.fillReviewHead(
-                        jsString(page, TaobaoDetailScripts.EXTRACT_REVIEW_HEAD), detail);
-            }
-
-            if (selectors.isFetchDescImages() && parsed.descUrl() != null) {
-                detail.setDescImages(loadDescImages(page, parsed.descUrl()));
-            }
-            return detail;
-        };
+        // 单条采集沿用站点配置：descImages 跟随 selectors，行为与改造前一致
+        Function<PlaywrightPage, ProductDetail> action =
+                page -> fillDetail(page, url, taskOptions, selectors.isFetchDescImages());
         return taskOptions == null
                 ? playwrightService.execute(action)
                 : playwrightService.execute(taskOptions, action);
+    }
+
+    /**
+     * 在调用方持有的页面上打开详情页并采集 —— 单条采集与批量补采共用这一段。
+     *
+     * <p>抽出来的目的只是复用：{@code detail()} 负责建页面，批量补采复用分页页面的那个 page，
+     * 解析逻辑必须完全一致，否则「列表里补的详情」和「单独查的详情」会给出不同结果。</p>
+     *
+     * @param page            调用方持有的页面（会被导航到详情页）
+     * @param url             详情页地址
+     * @param taskOptions     任务选项，可为空
+     * @param fetchDescImages 是否采集图文详情（描述页图片，另开标签页 + 等渲染）
+     * @return 商品详情
+     */
+    private ProductDetail fillDetail(PlaywrightPage page, String url, PlaywrightTaskOptions taskOptions,
+                                     boolean fetchDescImages) {
+        page.open(url);
+        // 详情页同样要遵守任务级人工接管选项，否则带 humanWait 的调用仍会在滑块前直接失败
+        assertHumanGate(page, taskOptions);
+        ProductDetail detail = new ProductDetail();
+        applySource(detail, null);
+        detail.setUrl(page.url());
+        detail.setItemId(itemIdFromUrl(page.url()));
+
+        TaobaoDetailParser.Parsed parsed = TaobaoDetailParser.enrich(
+                jsString(page, TaobaoDetailScripts.EXTRACT_DATA), detail);
+
+        fillFromDom(page, detail);
+
+        TaobaoDetailParser.fillAttributes(
+                jsString(page, TaobaoDetailScripts.EXTRACT_PARAMS), detail);
+
+        if (detail.getReviewCountText() == null) {
+            TaobaoDetailParser.fillReviewHead(
+                    jsString(page, TaobaoDetailScripts.EXTRACT_REVIEW_HEAD), detail);
+        }
+
+        if (fetchDescImages && parsed.descUrl() != null) {
+            detail.setDescImages(loadDescImages(page, parsed.descUrl()));
+        }
+        return detail;
     }
 
     /**

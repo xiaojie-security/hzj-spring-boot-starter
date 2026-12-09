@@ -1,9 +1,11 @@
 package com.hzj.test.controller;
 
+import com.hzj.ecommerce.core.taobao.adapter.TaobaoDetailOptions;
 import com.hzj.ecommerce.core.taobao.adapter.TaobaoSiteAdapter;
 import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
 import com.hzj.ecommerce.domain.entity.ProductDetail;
 import com.hzj.ecommerce.domain.entity.ProductItem;
+import com.hzj.ecommerce.domain.entity.ProductWithDetail;
 import com.hzj.ecommerce.export.ExportFormat;
 import com.hzj.ecommerce.export.ExportManager;
 import com.hzj.ecommerce.export.ExportTable;
@@ -55,6 +57,11 @@ public class TaobaoController {
      * 分页接口默认页间隔：2 秒，避免高频访问。
      */
     private static final long DEFAULT_PAGE_INTERVAL_MILLIS = 2000;
+
+    /**
+     * 组合采集默认每页补几条详情：详情页单条 ≈9 秒，默认值保证一次请求能在几分钟内返回。
+     */
+    private static final int DEFAULT_MAX_DETAIL_PER_PAGE = TaobaoDetailOptions.DEFAULT_MAX_PER_PAGE;
 
     /**
      * 详情页地址前缀，用于按 itemId 直接拼地址。
@@ -146,6 +153,95 @@ public class TaobaoController {
             exportTo(ProductExports.items(result.getItems()), exportDir, body);
         }
 
+        return body;
+    }
+
+    /**
+     * 分页采集列表，并对每项补采详情（一次调用拿到「列表 + 详情」）。
+     *
+     * <p><b>默认只补前 10 条详情、且不采图文详情</b>：详情页每条实测 ≈9 秒，
+     * 44 条/页就是 6 分钟以上，全量补采会把一次 HTTP 请求拖到几小时。
+     * 要全量就传 {@code maxDetailPerPage=0}，要图文详情传 {@code fetchDescImages=true}（每条再 +6 秒）。</p>
+     *
+     * <p>其余可调项：{@code detailRetries}（单条失败重试次数）、{@code detailIntervalMs}
+     * （两条详情之间的间隔）、{@code stopOnChallenge} / {@code stopOnLoginRequired}
+     * （命中校验/登录失效时是否停掉本页剩余详情）。</p>
+     *
+     * <p>命中人机校验时详情会被跳过并标 {@code detailError=challenge:...}，
+     * 列表数据照常返回；人工解开后用 {@code /taobao/detail} 按 itemId 补即可。</p>
+     */
+    @GetMapping("/pages-detail")
+    public Object pagesWithDetail(@RequestParam("keyword") String keyword,
+                                  @RequestParam(value = "startPage", defaultValue = "1") int startPage,
+                                  @RequestParam(value = "endPage", defaultValue = "2") int endPage,
+                                  @RequestParam(value = "pageIntervalMs", defaultValue = "2000")
+                                  long pageIntervalMs,
+                                  @RequestParam(value = "stopOnEmptyPage", defaultValue = "true")
+                                  boolean stopOnEmptyPage,
+                                  @RequestParam(value = "maxDetailPerPage",
+                                          defaultValue = "" + DEFAULT_MAX_DETAIL_PER_PAGE)
+                                  int maxDetailPerPage,
+                                  @RequestParam(value = "maxDetailTotal", defaultValue = "0")
+                                  int maxDetailTotal,
+                                  @RequestParam(value = "fetchDescImages", defaultValue = "false")
+                                  boolean fetchDescImages,
+                                  @RequestParam(value = "detailRetries", defaultValue = "0")
+                                  int detailRetries,
+                                  @RequestParam(value = "stopOnChallenge", defaultValue = "true")
+                                  boolean stopOnChallenge,
+                                  @RequestParam(value = "stopOnLoginRequired", defaultValue = "true")
+                                  boolean stopOnLoginRequired,
+                                  @RequestParam(value = "detailIntervalMs", defaultValue = "0")
+                                  long detailIntervalMs,
+                                  @RequestParam(value = "humanWaitSeconds", defaultValue = "90")
+                                  long humanWaitSeconds,
+                                  @RequestParam(value = "cdpEndpoint", required = false) String cdpEndpoint) {
+        PlaywrightPageTaskOptions pageOptions = PlaywrightPageTaskOptions.builder()
+                .startPage(startPage)
+                .endPage(endPage)
+                .pageInterval(pageIntervalMs)
+                .stopOnEmptyPage(stopOnEmptyPage)
+                .taskOptions(taskOptions(humanWaitSeconds, cdpEndpoint))
+                .build();
+        TaobaoDetailOptions detailOptions = TaobaoDetailOptions.builder()
+                .maxPerPage(maxDetailPerPage)
+                .maxTotal(maxDetailTotal)
+                .fetchDescImages(fetchDescImages)
+                .detailRetries(detailRetries)
+                .stopOnChallenge(stopOnChallenge)
+                .stopOnLoginRequired(stopOnLoginRequired)
+                .intervalMillis(detailIntervalMs)
+                .build();
+        PaginationResult<ProductWithDetail> result =
+                siteAdapter.searchPagesWithDetail(keyword, pageOptions, detailOptions);
+        long withDetail = result.getItems().stream().filter(ProductWithDetail::hasDetail).count();
+        long failed = result.getItems().stream().filter(ProductWithDetail::detailFailed).count();
+        long needHuman = result.getItems().stream().filter(ProductWithDetail::needsHuman).count();
+        long needLogin = result.getItems().stream().filter(ProductWithDetail::needsLogin).count();
+        log.info("淘宝分页+详情完成: keyword={}, {}~{}, 列表 {} 条, 详情 {} 条, 失败 {} 条",
+                keyword, result.getStartPage(), result.getEndPage(),
+                result.getItems().size(), withDetail, failed);
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ok", result.isCompleted());
+        body.put("taskId", result.getTaskId());
+        body.put("startPage", result.getStartPage());
+        body.put("endPage", result.getEndPage());
+        body.put("lastSuccessPage", result.getLastSuccessPage());
+        body.put("nextStartPage", result.nextStartPage());
+        body.put("completed", result.isCompleted());
+        body.put("pagesAttempted", result.getPagesAttempted());
+        body.put("costMillis", result.getCostMillis());
+        body.put("totalItems", result.getItems().size());
+        body.put("detailFilled", withDetail);
+        body.put("detailFailed", failed);
+        body.put("detailNeedsHuman", needHuman);
+        body.put("detailNeedsLogin", needLogin);
+        body.put("maxDetailPerPage", maxDetailPerPage);
+        body.put("errorType", result.getErrorType());
+        body.put("errorMessage", result.getErrorMessage());
+        body.put("pages", result.getPages());
+        body.put("items", result.getItems());
         return body;
     }
 
