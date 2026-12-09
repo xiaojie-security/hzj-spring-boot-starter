@@ -3,9 +3,12 @@ package com.hzj.ecommerce.export;
 import com.hzj.ecommerce.domain.entity.ProductDetail;
 import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.ecommerce.domain.entity.ProductPage;
+import com.hzj.ecommerce.domain.entity.ProductWithDetail;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -227,17 +230,126 @@ class ProductExportsTest {
     }
 
     @Test
+    void withDetailsShouldPrefixBothBlocksAndKeepColumnsUnique() {
+        List<String> columns = ProductExports.withDetailColumns();
+
+        // 前缀就是归属声明：不带前缀的列等于没说清自己从哪来
+        assertThat(columns).doesNotHaveDuplicates();
+        assertThat(columns).startsWith("列表-站点");
+        assertThat(columns).endsWith("详情-采集时间");
+
+        List<String> expected = new ArrayList<>();
+        ProductExports.itemColumns().forEach(column -> expected.add("列表-" + column));
+        expected.addAll(List.of("详情-状态", "详情-错误", "详情-耗时"));
+        ProductExports.detailColumns().forEach(column -> expected.add("详情-" + column));
+        // 两段必须严格按原列顺序整体平移，顺序一变导出表就和旧文件对不上
+        assertThat(columns).containsExactlyElementsOf(expected);
+    }
+
+    @Test
+    void withDetailsShouldKeepListAndDetailValuesInOwnColumns() {
+        ProductItem item = ProductItem.builder()
+                .siteId("taobao").itemId("1").title("列表标题")
+                .price(new BigDecimal("6999.00")).shopName("列表店铺").pageNo(2).build();
+        ProductDetail detail = ProductDetail.builder()
+                .siteId("taobao").itemId("1").title("详情标题")
+                .price(new BigDecimal("6899.00")).shopName("详情店铺").build();
+
+        ExportTable table = ProductExports.withDetails(List.of(ProductWithDetail.builder()
+                .item(item).detail(detail).detailCostMillis(9123L).build()));
+
+        assertThat(table.name()).isEqualTo("商品列表+详情");
+        assertThat(table.rowCount()).isEqualTo(1);
+        assertThat(table.columnCount()).isEqualTo(ProductExports.withDetailColumns().size());
+
+        // 同名关键字段各占一列：列表价是活动价，详情价是 SKU 起始价，不该互相覆盖
+        assertThat(cell(table, "列表-标题")).isEqualTo("列表标题");
+        assertThat(cell(table, "详情-标题")).isEqualTo("详情标题");
+        assertThat(cell(table, "列表-到手价")).isEqualTo(new BigDecimal("6999.00"));
+        assertThat(cell(table, "详情-到手价")).isEqualTo(new BigDecimal("6899.00"));
+        assertThat(cell(table, "列表-店铺")).isEqualTo("列表店铺");
+        // 页码只有列表侧有，详情段对应位置留空
+        assertThat(cell(table, "列表-页码")).isEqualTo(2);
+        assertThat(cell(table, "详情-状态")).isEqualTo(ProductExports.DETAIL_STATUS_OK);
+        assertThat(cell(table, "详情-错误")).isNull();
+        assertThat(cell(table, "详情-耗时")).isEqualTo(9123L);
+    }
+
+    @Test
+    void withDetailsShouldMarkStatusAndLeaveDetailBlockBlank() {
+        ProductItem item = ProductItem.builder().itemId("1").title("只有列表").build();
+
+        ExportTable table = ProductExports.withDetails(List.of(
+                new ProductWithDetail(item),
+                ProductWithDetail.builder().item(item)
+                        .detailError("challenge: 滑块").detailCostMillis(1200L).build(),
+                ProductWithDetail.builder().item(item)
+                        .detail(ProductDetail.builder().title("有详情").build()).build()));
+
+        // 行数必须等于采集条数：失败的、没采的都要在表里，否则统计会失真
+        assertThat(table.rowCount()).isEqualTo(3);
+        assertThat(cell(table, "详情-状态")).isEqualTo(ProductExports.DETAIL_STATUS_SKIPPED);
+        assertThat(cell(table, 1, "详情-状态")).isEqualTo(ProductExports.DETAIL_STATUS_FAILED);
+        assertThat(cell(table, 1, "详情-错误")).isEqualTo("challenge: 滑块");
+        assertThat(cell(table, 2, "详情-状态")).isEqualTo(ProductExports.DETAIL_STATUS_OK);
+        assertThat(cell(table, 2, "详情-标题")).isEqualTo("有详情");
+
+        // 前两行详情段整段为空，但列数不变（截短会让表格整体左移）
+        List<String> columns = table.columns();
+        int firstDetailColumn = columns.indexOf("详情-状态") + 3;
+        for (int row = 0; row < 2; row++) {
+            assertThat(cell(table, row, "列表-标题")).isEqualTo("只有列表");
+            for (int col = firstDetailColumn; col < columns.size(); col++) {
+                assertThat(table.cell(row, col))
+                        .as("第 %d 行「%s」应为空", row, columns.get(col)).isNull();
+            }
+        }
+    }
+
+    @Test
+    void withDetailsShouldHandleNullAndEmptyCollections() {
+        ExportTable empty = ProductExports.withDetails((List<ProductWithDetail>) null);
+
+        assertThat(empty.rowCount()).isZero();
+        assertThat(empty.columns()).isEqualTo(ProductExports.withDetailColumns());
+        assertThat(ProductExports.withDetails(List.of()).rowCount()).isZero();
+        // 列表里的 null 元素跳过，不占行
+        assertThat(ProductExports.withDetails(Arrays.asList(null, null)).rowCount()).isZero();
+    }
+
+    @Test
+    void withDetailsOfShouldCarryKeywordInTableName() {
+        assertThat(ProductExports.withDetailsOf("机械键盘", List.of()).name())
+                .isEqualTo("商品+详情-机械键盘");
+        assertThat(ProductExports.withDetailsOf("  ", List.of()).name())
+                .isEqualTo("商品列表+详情");
+
+        // Excel sheet 名限 31 字符，前缀 5 个字 + 截断 20 个字
+        String longName = ProductExports.withDetailsOf("超".repeat(30), List.of()).name();
+        assertThat(longName).isEqualTo("商品+详情-" + "超".repeat(20));
+        assertThat(longName.length()).isLessThanOrEqualTo(31);
+    }
+
+    @Test
     void shouldExposeColumnNamesForFrontend() {
         assertThat(ProductExports.itemColumns()).contains("商品ID", "到手价", "采集时间");
         assertThat(ProductExports.detailColumns()).contains("SKU数", "规格参数", "图集");
+        assertThat(ProductExports.withDetailColumns()).contains("列表-商品ID", "详情-SKU数");
     }
 
     /**
      * 按列名取单元格：列顺序随导出需求变化，按下标断言会让每次加列都误报失败。
      */
     private static Object cell(ExportTable table, String column) {
+        return cell(table, 0, column);
+    }
+
+    /**
+     * 按「行 + 列名」取单元格。
+     */
+    private static Object cell(ExportTable table, int row, String column) {
         int index = table.columns().indexOf(column);
-        assertThat(index).as("详情列「%s」应存在", column).isNotNegative();
-        return table.cell(0, index);
+        assertThat(index).as("列「%s」应存在", column).isNotNegative();
+        return table.cell(row, index);
     }
 }
