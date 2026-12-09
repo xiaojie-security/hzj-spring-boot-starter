@@ -6,6 +6,7 @@ import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.PageSnapshot;
 import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
+import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
 
@@ -15,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -68,13 +70,22 @@ public abstract class AbstractSiteAdapter implements SiteAdapter {
      */
     protected abstract ProductItem mapItem(ExtractedElement element);
 
+    /**
+     * 通用单页采集：打开搜索地址、等待列表选择器，再交给 {@link #mapElements} 映射。
+     *
+     * <p>选项非空时走 {@code execute(options, ...)}，端点与失败策略随之下沉到浏览器管理层；
+     * 为空时行为与从前一致（静态配置、失败即抛）。</p>
+     */
     @Override
-    public List<ProductItem> search(String keyword, int pageNo) {
+    public List<ProductItem> search(String keyword, int pageNo, PlaywrightTaskOptions options) {
         String url = searchUrl(keyword, pageNo);
-        return playwrightService.execute(page -> {
+        Function<PlaywrightPage, List<ProductItem>> action = page -> {
             page.open(url).waitForSelector(itemSelector());
             return mapElements(page, pageNo);
-        });
+        };
+        return options == null
+                ? playwrightService.execute(action)
+                : playwrightService.execute(options, action);
     }
 
     /**
@@ -120,10 +131,12 @@ public abstract class AbstractSiteAdapter implements SiteAdapter {
 
     /**
      * 通用详情采集：读取标题与地址后交给 {@link #enrichDetail} 补充结构化字段。
+     *
+     * <p>选项非空时按任务选项选址并处理失败；为空时走静态配置。</p>
      */
     @Override
-    public ProductDetail detail(String url) {
-        return playwrightService.execute(page -> {
+    public ProductDetail detail(String url, PlaywrightTaskOptions options) {
+        Function<PlaywrightPage, ProductDetail> action = page -> {
             PlaywrightPage opened = page.open(url);
             ProductDetail detail = new ProductDetail();
             applySource(detail, null);
@@ -132,7 +145,10 @@ public abstract class AbstractSiteAdapter implements SiteAdapter {
             detail.setTitle(title != null ? title : trimToNull(opened.title()));
             enrichDetail(opened, detail);
             return detail;
-        });
+        };
+        return options == null
+                ? playwrightService.execute(action)
+                : playwrightService.execute(options, action);
     }
 
     /**

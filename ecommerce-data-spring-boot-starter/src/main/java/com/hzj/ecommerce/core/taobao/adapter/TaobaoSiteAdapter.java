@@ -181,25 +181,17 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     // ------------------------------------------------------------------
 
     /**
-     * 采集单页搜索结果。
+     * 采集单页搜索结果，按任务选项选址与处理失败。
      *
-     * @param keyword 关键词
-     * @param pageNo  页码，从 1 开始
-     * @return 统一商品列表
-     */
-    @Override
-    public List<ProductItem> search(String keyword, int pageNo) {
-        return search(keyword, pageNo, null);
-    }
-
-    /**
-     * 采集单页搜索结果，失败时按任务选项通知 / 等待 / 重试。
+     * <p>选项里的 {@code cdpEndpoint} 决定这次接管哪台客户机的浏览器，
+     * 为空则回落到启动期静态配置。</p>
      *
      * @param keyword     关键词
      * @param pageNo      页码，从 1 开始
      * @param taskOptions 任务选项，可为空（为空时失败直接抛出）
      * @return 统一商品列表
      */
+    @Override
     public List<ProductItem> search(String keyword, int pageNo, PlaywrightTaskOptions taskOptions) {
         Function<PlaywrightPage, List<ProductItem>> action = page -> {
             page.open(searchUrl(keyword, pageNo));
@@ -457,23 +449,13 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     // ------------------------------------------------------------------
 
     /**
-     * 采集商品详情。
-     *
-     * @param url 商品详情页地址
-     * @return 商品详情
-     */
-    @Override
-    public ProductDetail detail(String url) {
-        return detail(url, null);
-    }
-
-    /**
-     * 采集商品详情，失败时按任务选项通知 / 等待 / 重试。
+     * 采集商品详情，按任务选项选址与处理失败。
      *
      * @param url         商品详情页地址
      * @param taskOptions 任务选项，可为空
      * @return 商品详情
      */
+    @Override
     public ProductDetail detail(String url, PlaywrightTaskOptions taskOptions) {
         Function<PlaywrightPage, ProductDetail> action = page -> {
             page.open(url);

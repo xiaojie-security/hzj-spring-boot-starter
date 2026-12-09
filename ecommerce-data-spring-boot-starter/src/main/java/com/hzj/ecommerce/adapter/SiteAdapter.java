@@ -6,6 +6,7 @@ import com.hzj.ecommerce.domain.entity.ProductPage;
 import com.hzj.playwright.core.entity.PageSnapshot;
 import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
+import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.service.PlaywrightService;
 
 import java.util.List;
@@ -37,33 +38,82 @@ public interface SiteAdapter {
     /**
      * 搜索：把关键词翻译为该站点的 URL 与选择器，返回统一结构的商品列表。
      *
+     * <p>不带任务选项的写法，等价于 {@code search(keyword, pageNo, null)}：
+     * 走启动期静态配置里的浏览器，失败即抛出。</p>
+     *
      * @param keyword 搜索关键词
      * @param pageNo  页码，从 1 开始
      * @return 统一字段的商品列表
      */
-    List<ProductItem> search(String keyword, int pageNo);
+    default List<ProductItem> search(String keyword, int pageNo) {
+        return search(keyword, pageNo, null);
+    }
+
+    /**
+     * 搜索一页，按任务选项选址与处理失败。
+     *
+     * <p><b>为什么是抽象方法而不是带默认实现</b>：任务选项里带着 {@code cdpEndpoint}，
+     * 决定这次采集接管哪台客户机。若给一个「忽略选项、照旧执行」的默认实现，
+     * 传了端点却连到静态配置的另一个浏览器（甚至是本机新开的无头浏览器）也不会报错，
+     * 只会采到错的数据 —— 这种静默降级比编译期报错代价高得多。所以强制实现方处理。</p>
+     *
+     * @param keyword 搜索关键词
+     * @param pageNo  页码，从 1 开始
+     * @param options 任务选项，可为空（为空等价于走静态配置、失败即抛出）
+     * @return 统一字段的商品列表
+     */
+    List<ProductItem> search(String keyword, int pageNo, PlaywrightTaskOptions options);
 
     /**
      * 搜索一页，连关键词 / 页码 / 抓取时间一起返回。
      *
-     * <p>默认实现包一层 {@link #search(String, int)}，站点需要额外上下文（比如是否命中风控、
-     * 结果总数）时可以覆写。</p>
+     * <p>等价于 {@code searchPage(keyword, pageNo, null)}。</p>
      *
      * @param keyword 搜索关键词
      * @param pageNo  页码，从 1 开始
      * @return 单页结果，items 永不为 null
      */
     default ProductPage searchPage(String keyword, int pageNo) {
-        return ProductPage.of(siteId(), siteName(), keyword, pageNo, search(keyword, pageNo));
+        return searchPage(keyword, pageNo, null);
     }
 
     /**
-     * 采集商品详情。
+     * 搜索一页并带上任务选项，站点需要额外上下文（比如是否命中风控、结果总数）时可以覆写。
+     *
+     * <p>默认实现包一层 {@link #search(String, int, PlaywrightTaskOptions)}，
+     * 端点与失败策略随选项一起生效。</p>
+     *
+     * @param keyword 搜索关键词
+     * @param pageNo  页码，从 1 开始
+     * @param options 任务选项，可为空
+     * @return 单页结果，items 永不为 null
+     */
+    default ProductPage searchPage(String keyword, int pageNo, PlaywrightTaskOptions options) {
+        return ProductPage.of(siteId(), siteName(), keyword, pageNo,
+                search(keyword, pageNo, options));
+    }
+
+    /**
+     * 采集商品详情，不带任务选项：走静态配置、失败即抛出。
      *
      * @param url 商品详情页地址
      * @return 商品详情
      */
-    ProductDetail detail(String url);
+    default ProductDetail detail(String url) {
+        return detail(url, null);
+    }
+
+    /**
+     * 采集商品详情，按任务选项选址与处理失败。
+     *
+     * <p>抽象而非默认实现的原因同 {@link #search(String, int, PlaywrightTaskOptions)}：
+     * 端点必须真的被用上。</p>
+     *
+     * @param url     商品详情页地址
+     * @param options 任务选项，可为空
+     * @return 商品详情
+     */
+    ProductDetail detail(String url, PlaywrightTaskOptions options);
 
     /**
      * 分页采集：从 {@code startPage} 抓到 {@code endPage}，失败时返回断点而不是抛异常。
