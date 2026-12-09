@@ -4,6 +4,10 @@ import com.hzj.ecommerce.core.taobao.adapter.TaobaoSiteAdapter;
 import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
 import com.hzj.ecommerce.domain.entity.ProductDetail;
 import com.hzj.ecommerce.domain.entity.ProductItem;
+import com.hzj.ecommerce.export.ExportFormat;
+import com.hzj.ecommerce.export.ExportManager;
+import com.hzj.ecommerce.export.ExportTable;
+import com.hzj.ecommerce.export.ProductExports;
 import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
@@ -16,6 +20,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -49,6 +54,8 @@ public class TaobaoController {
 
     private final TaskNotifier notifier;
 
+    private final ExportManager exportManager;
+
     /**
      * 单页搜索：出现滑块时通知并原地等人工拖动，解开后继续。
      */
@@ -81,7 +88,10 @@ public class TaobaoController {
                         @RequestParam(value = "endPage", defaultValue = "3") int endPage,
                         @RequestParam(value = "pageIntervalMs", defaultValue = "2000") long pageIntervalMs,
                         @RequestParam(value = "stopOnEmptyPage", defaultValue = "true") boolean stopOnEmptyPage,
-                        @RequestParam(value = "humanWaitSeconds", defaultValue = "90") long humanWaitSeconds) {
+                        @RequestParam(value = "humanWaitSeconds", defaultValue = "90") long humanWaitSeconds,
+                        @RequestParam(value = "exportPath", defaultValue = "false") boolean exportPath,
+                        @RequestParam(value = "exportDir", required = false) String exportDir
+                        ) {
         PlaywrightPageTaskOptions pageOptions = PlaywrightPageTaskOptions.builder()
                 .startPage(startPage)
                 .endPage(endPage)
@@ -110,6 +120,25 @@ public class TaobaoController {
         body.put("errorMessage", result.getErrorMessage());
         body.put("pages", result.getPages());
         body.put("items", result.getItems());
+
+        if (exportPath) {
+            // 目录可直接传给 write：ExportManager 会判断是目录还是文件，并自动拼上「商品列表.xlsx」
+            ExportTable table = ProductExports.items(result.getItems());
+            Path directory = (exportDir == null || exportDir.isBlank())
+                    ? Path.of(System.getProperty("user.home"), "Desktop")
+                    : Path.of(exportDir);
+            try {
+                Path file = exportManager.write(table, ExportFormat.EXCEL, directory);
+                log.info("导出完成: file={}, rows={}", file, table.rowCount());
+                body.put("exportFile", file.toString());
+                body.put("exportRows", table.rowCount());
+            } catch (RuntimeException e) {
+                // 导出失败不影响已采到的数据，按本接口约定放进返回值
+                log.warn("导出失败: dir={}, {}", directory, e.getMessage());
+                body.put("exportError", e.getClass().getSimpleName() + ": " + e.getMessage());
+            }
+        }
+
         return body;
     }
 

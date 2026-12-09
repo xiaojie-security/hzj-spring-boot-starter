@@ -16,12 +16,6 @@
     </properties>
 
     <dependencies>
-        <dependency>
-            <groupId>com.hzj.playwright</groupId>
-            <artifactId>playwright-spring-boot-starter</artifactId>
-            <version>1.0.0</version>
-        </dependency>
-
         <!-- 用于演示通过 HTTP 触发采集；不需要可移除 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
