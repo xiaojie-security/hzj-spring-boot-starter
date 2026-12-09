@@ -1,6 +1,7 @@
 package com.hzj.playwright.guard;
 
 import com.hzj.playwright.core.guard.CaptchaDetector;
+import com.microsoft.playwright.ElementHandle;
 import com.microsoft.playwright.Frame;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
@@ -133,6 +134,36 @@ class CaptchaDetectorTest {
                 .build();
 
         assertThat(detector.detect(page)).isEqualTo("frame-url:punish");
+    }
+
+    @Test
+    void shouldIgnoreHiddenPunishFrame() {
+        Page page = mock(Page.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Frame main = mock(Frame.class);
+        when(main.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        Frame hiddenPunish = mock(Frame.class);
+        when(hiddenPunish.url()).thenReturn("https://s.taobao.com/_____tmd_____/punish?x5secdata=1");
+        // 验证通过后 punish iframe 被隐藏但仍在 DOM 里，frameElement().isVisible()=false
+        ElementHandle hiddenIframe = mock(ElementHandle.class);
+        when(hiddenIframe.isVisible()).thenReturn(false);
+        when(hiddenPunish.frameElement()).thenReturn(hiddenIframe);
+        when(page.frames()).thenReturn(List.of(main, hiddenPunish));
+        // 主文档已恢复正常：无可见 iframe、无校验选择器、无校验文案
+        when(page.evaluate(anyString())).thenReturn(List.of());
+        Locator body = mock(Locator.class);
+        when(page.locator("body")).thenReturn(body);
+        when(body.innerText(any(Locator.InnerTextOptions.class))).thenReturn("商品列表 共 100 件");
+        Locator hiddenBody = mock(Locator.class);
+        when(hiddenPunish.locator("body")).thenReturn(hiddenBody);
+        when(hiddenBody.innerText(any(Locator.InnerTextOptions.class))).thenReturn("");
+
+        CaptchaDetector detector = CaptchaDetector.builder()
+                .keywords(List.of())
+                .urlPatterns(List.of("_____tmd_____"))
+                .build();
+
+        assertThat(detector.detect(page)).isNull();
     }
 
     @Test

@@ -3,82 +3,76 @@ package com.hzj.playwright.provider.entity;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
-import lombok.NoArgsConstructor;
-
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * Playwright 启动期静态配置。
  *
- * <p>对应 {@code BrowserType.LaunchOptions}，由 Provider 在启动阶段提供一次，
- * 浏览器启动后不再变化。包含内核选择、可执行文件路径、启动参数、代理等。</p>
+ * <p>由 Provider 在启动阶段提供一次，浏览器启动后不再变化。通过
+ * {@link #launchMode} 显式选择启动模式，两种模式的参数分别放在
+ * {@link #launch} 与 {@link #cdp}，只读取当前模式对应的那一组：</p>
+ * <ul>
+ *     <li>{@link BrowserLaunchMode#LAUNCH}：Starter 自行启动浏览器，读 {@link LaunchConfig}；</li>
+ *     <li>{@link BrowserLaunchMode#CDP}：接管用户已启动的浏览器，读 {@link CdpConfig}。</li>
+ * </ul>
  */
 @Data
 @Builder
-@NoArgsConstructor
 @AllArgsConstructor
 public class PlaywrightStaticConfig {
 
     /**
-     * 浏览器内核，默认 Chromium。
+     * 启动模式，默认普通启动。
      */
     @Builder.Default
-    private BrowserType browserType = BrowserType.CHROMIUM;
+    private BrowserLaunchMode launchMode = BrowserLaunchMode.LAUNCH;
 
     /**
-     * 是否无头模式，默认 true。
+     * 普通模式专属参数，仅 launchMode=LAUNCH 时读取。
      */
     @Builder.Default
-    private boolean headless = true;
+    private LaunchConfig launch = new LaunchConfig();
 
     /**
-     * 浏览器通道，例如 chrome、msedge；留空使用 Playwright 自带内核。
-     */
-    private String channel;
-
-    /**
-     * 自定义浏览器可执行文件路径；留空使用 Playwright 自带内核。
-     */
-    private String executablePath;
-
-    /**
-     * 已下载的浏览器内核目录（对应 PLAYWRIGHT_BROWSERS_PATH）。
-     *
-     * <p>指向预先下载好的内核根目录（其下应有 chromium-xxxx / chrome-win64 等子目录），
-     * 驱动会从该目录读取，不再联网下载。适用于内网环境或统一分发内核的场景。</p>
-     */
-    private String browsersPath;
-
-    /**
-     * 是否允许驱动自动下载浏览器内核，默认 false。
-     *
-     * <p>默认跳过下载：使用 channel（系统 Chrome / Edge）或 executablePath 时无需自带内核；
-     * 使用 browsersPath 时内核已存在。只有确实需要驱动联网下载内核时才设为 true。</p>
+     * CDP 模式专属参数，仅 launchMode=CDP 时读取。
      */
     @Builder.Default
-    private boolean downloadBrowser = false;
+    private CdpConfig cdp = new CdpConfig();
 
     /**
-     * 每步操作减速毫秒数，默认 0。
+     * 无参构造时显式补齐默认值；Lombok 的 {@code @Builder.Default}
+     * 不会作用于无参构造，避免拿到 launch / cdp 为 null 的实例。
      */
-    @Builder.Default
-    private double slowMo = 0;
+    public PlaywrightStaticConfig() {
+        this.launchMode = BrowserLaunchMode.LAUNCH;
+        this.launch = new LaunchConfig();
+        this.cdp = new CdpConfig();
+    }
 
     /**
-     * 启动超时（毫秒），默认 30000。
+     * 是否处于 CDP 接管模式。
      */
-    @Builder.Default
-    private double timeout = 30000;
+    public boolean isCdpMode() {
+        return launchMode == BrowserLaunchMode.CDP;
+    }
 
     /**
-     * 启动参数，例如 --no-sandbox。
+     * 取当前模式生效的超时（毫秒），供页面默认超时与连接/启动共用。
      */
-    @Builder.Default
-    private List<String> args = new ArrayList<>();
+    public double resolveTimeout() {
+        return isCdpMode() ? resolveCdp().getTimeout() : resolveLaunch().getTimeout();
+    }
 
     /**
-     * 浏览器级代理。
+     * 安全读取普通模式参数，为 null 时返回默认实例。
      */
-    private ProxyConfig proxy;
+    public LaunchConfig resolveLaunch() {
+        return launch == null ? new LaunchConfig() : launch;
+    }
+
+    /**
+     * 安全读取 CDP 模式参数，为 null 时返回默认实例。
+     */
+    public CdpConfig resolveCdp() {
+        return cdp == null ? new CdpConfig() : cdp;
+    }
 }

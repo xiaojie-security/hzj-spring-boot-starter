@@ -31,9 +31,32 @@ public class TaobaoSelectors {
     private int pageSize = 44;
 
     /**
-     * 商品列表项选择器。同时覆盖老版 {@code .items .item} 与内容区结构。
+     * 商品列表项选择器。
+     *
+     * <p>当前淘宝搜索页（2026 版）用 CSS Modules 哈希类名，商品卡片外层是
+     * {@code <a class="doubleCardWrapperAdapt--xxxx">}。哈希后缀随发版变化，
+     * 用 {@code [class*=前缀--]} 属性匹配保持稳定；同时保留老版
+     * {@code .items .item} 以便回退到旧页面结构。</p>
      */
-    private String itemSelector = ".items .item, #content_items .item";
+    private String itemSelector = "[class*=doubleCardWrapperAdapt--], .items .item, #content_items .item";
+
+    /**
+     * 列表卡片内的子字段选择器（相对卡片节点）。
+     *
+     * <p>新版卡片不再挂 {@code data-nid / data-price} 等属性，标题、价格、销量、
+     * 店铺、图片都放在子节点里。这里用前缀匹配哈希类名，由
+     * {@code PlaywrightPage.extractNested} 在每张卡片内部逐字段取值；
+     * 业务侧可在页面上核对后覆盖任意一项。</p>
+     */
+    private java.util.Map<String, String> cardFieldSelectors = new java.util.LinkedHashMap<>(java.util.Map.of(
+            "title", "[class*=title--]",
+            "priceInt", "[class*=priceInt--]",
+            "priceFloat", "[class*=priceFloat--]",
+            "sales", "[class*=realSales--]",
+            "location", "[class*=procity--]",
+            "shop", "[class*=shopName--]",
+            "image", "img[class*=mainPic--]",
+            "badge", "[class*=subIconWrapper--]"));
 
     /**
      * 等待列表项出现的超时（毫秒）。等不到视为「空页」继续翻页，避免用全局 30 秒超时卡住整轮。
@@ -55,23 +78,36 @@ public class TaobaoSelectors {
 
     /**
      * 详情页标题选择器。
+     *
+     * <p>新版详情页（2026）没有 h1，标题在 {@code <span class="mainTitle--哈希" title="完整标题">}。
+     * 用前缀匹配哈希类名，innerText 与 title 属性均为完整标题，由适配器现有的
+     * {@code firstText()} 取值；同时保留老版选择器兜底。</p>
      */
-    private String detailTitleSelector = ".tb-main-title, h1[data-title], h1";
+    private String detailTitleSelector = "[class*=mainTitle--], .tb-main-title, h1[data-title], h1";
 
     /**
-     * 详情页价格选择器（天猫 .tm-price / 淘宝 .tb-rmb-num）。
+     * 详情页价格选择器。
+     *
+     * <p>新版是 {@code <div class="highlightPrice--哈希">￥6999起</div>}，价格文案形如
+     * {@code ￥6999起}，由 {@code parsePrice} 提取首个数字；老版 .tm-price / .tb-rmb-num 兜底。</p>
      */
-    private String detailPriceSelector = ".tm-price, .tb-rmb-num";
+    private String detailPriceSelector = "[class*=highlightPrice--], .tm-price, .tb-rmb-num";
 
     /**
      * 详情页店铺名选择器。
+     *
+     * <p>新版店铺名在 {@code <span class="shopName--哈希">华为官方旗舰店</span>}，
+     * 老版 .tb-shop-name / .slogo-shopname 兜底。</p>
      */
-    private String detailShopSelector = ".tb-shop-name a, .slogo-shopname, .shop-name-link";
+    private String detailShopSelector = "[class*=shopName--], .tb-shop-name a, .slogo-shopname, .shop-name-link";
 
     /**
      * 详情页主图选择器。
+     *
+     * <p>新版主图是 {@code <img class="mainPic--哈希" src="...">}（在大图区域 mainPicWrap 内）；
+     * 老版 #J_ImgBooth / .tb-booth img 兜底。</p>
      */
-    private String detailImageSelector = "#J_ImgBooth, .tb-booth img, .main-img img";
+    private String detailImageSelector = "img[class*=mainPic--], #J_ImgBooth, .tb-booth img, .main-img img";
 
     /**
      * 验证码 / 滑块容器选择器，命中任意一个即判定为人机校验。

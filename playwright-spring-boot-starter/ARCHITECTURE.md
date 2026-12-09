@@ -125,30 +125,60 @@ com.hzj.common.provider.ConfigProvider<T>
 
 ### 3.2.1 浏览器内核来源（全部收敛在静态配置）
 
-内核相关的开关统一由 `PlaywrightStaticConfig` 的四个字段控制，`assembly()` 只从这一个配置对象读取，不散落在系统属性或环境变量中：
+`PlaywrightStaticConfig` 用 `launchMode` 显式选择启动模式，两种模式的参数分组存放、互不混用：
+
+| 模式 | 枚举值 | 参数组 | 读取方 |
+| --- | --- | --- | --- |
+| 普通启动 | `LAUNCH`（默认） | `launch`：`LaunchConfig` | `buildLaunchOptions()` / `launch()` |
+| CDP 接管 | `CDP` | `cdp`：`CdpConfig` | `connect()` |
+
+`DefaultBrowserManager` 构造时调用 `validate()`：CDP 模式缺 `cdp.endpoint` 会快速失败；模式与参数组不匹配时给出告警。模式一旦确定，另一组的参数一律不读取。
+
+普通模式的内核开关在 `LaunchConfig` 中，`assembly()` 只从这一处读取，不散落在系统属性或环境变量中：
 
 | 字段 | 作用 | 对应驱动环境 |
 | --- | --- | --- |
-| `channel` | 使用系统已安装的浏览器通道（chrome / msedge） | 启动参数 `setChannel` |
-| `executablePath` | 直接指定浏览器可执行文件 | 启动参数 `setExecutablePath` |
-| `browsersPath` | 指向**已下载好的内核目录**，驱动从该目录读取，不联网 | `PLAYWRIGHT_BROWSERS_PATH` |
-| `downloadBrowser` | 是否允许驱动联网下载内核，默认 `false` | `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`（false 时） |
+| `launch.channel` | 使用系统已安装的浏览器通道（chrome / msedge） | 启动参数 `setChannel` |
+| `launch.executablePath` | 直接指定浏览器可执行文件 | 启动参数 `setExecutablePath` |
+| `launch.browsersPath` | 指向**已下载好的内核目录**，驱动从该目录读取，不联网 | `PLAYWRIGHT_BROWSERS_PATH` |
+| `launch.downloadBrowser` | 是否允许驱动联网下载内核，默认 `false` | `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`（false 时） |
 
 三种典型用法：
 
 ```java
 // 1. 系统 Chrome：无需内核，启动不下载（推荐）
-PlaywrightStaticConfig.builder().channel("chrome").build();
+PlaywrightStaticConfig.builder()
+        .launch(LaunchConfig.builder().channel("chrome").build())
+        .build();
 
 // 2. 已下载内核：指定目录，清空 channel，不联网
 PlaywrightStaticConfig.builder()
-        .browsersPath("D:/ms-playwright").build();
+        .launch(LaunchConfig.builder().browsersPath("D:/ms-playwright").build())
+        .build();
 
 // 3. 让驱动自行下载内核（仅此一种情况会联网）
-PlaywrightStaticConfig.builder().downloadBrowser(true).build();
+PlaywrightStaticConfig.builder()
+        .launch(LaunchConfig.builder().downloadBrowser(true).build())
+        .build();
 ```
 
 > 注意：底层 Playwright 驱动的 `Playwright.create()` 在默认情况下会尝试安装约 200MB 的 Chromium。本 Starter 通过 `CreateOptions.setEnv()` 注入上述环境变量，从源头避免非预期的下载；因此使用 Starter 时无需再手动设置 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD` 环境变量。
+>
+> `channel` 与 `executablePath` 互斥，同时设置会在 `buildLaunchOptions()` 阶段快速失败；CDP 模式不读取 `launch` 参数组，不受此限制。
+
+### 3.2.2 CDP 接管模式
+
+`launchMode = CDP` 且 `cdp.endpoint`（例如 `http://127.0.0.1:9222`）非空时，浏览器生命周期从「Starter 自行启动」切换为「接管用户已启动的浏览器」：
+
+| 维度 | 普通启动（LAUNCH） | CDP 接管（CDP） |
+| --- | --- | --- |
+| 浏览器进程 | `BrowserType.launch()` | 用户手动启动，框架 `connectOverCDP()` |
+| 生效参数 | `launch.*`（channel / executablePath / headless / args） | `cdp.*`（endpoint / timeout / headers） |
+| 任务上下文 | 每次任务 `newContext()` | 复用被接管浏览器的现有上下文 |
+| 登录态 | `storageStatePath` 每次注入 | 来自浏览器本身，配置被忽略并告警 |
+| 页面释放 | 关闭独占 Context | 只关当前标签页，不动用户窗口 |
+
+这样人工登录和刚解开的验证票据都留在同一个真实会话里，不会因为任务重试或页面关闭而丢失；同时避开了由 Playwright 启动带来的自动化标记。适用场景是站点对浏览器指纹敏感、且允许真人介入验证的采集任务。
 
 ### 3.3 读取时机示意
 
@@ -184,12 +214,16 @@ sequenceDiagram
 ```java
 @Bean
 PlaywrightStaticConfigProvider playwrightStaticConfigProvider() {
-    return () -> PlaywrightStaticConfig.builder()
-            .browserType(BrowserType.CHROMIUM)
-            .headless(true)
-            .channel("chrome")     // 使用系统 Chrome，避免下载内核
-            .timeout(30000)
+    PlaywrightStaticConfig staticConfig = PlaywrightStaticConfig.builder()
+            .launchMode(BrowserLaunchMode.LAUNCH)
+            .launch(LaunchConfig.builder()
+                    .browserType(BrowserType.CHROMIUM)
+                    .headless(true)
+                    .channel("chrome")   // 使用系统 Chrome，避免下载内核
+                    .timeout(30000)
+                    .build())
             .build();
+    return () -> staticConfig;
 }
 
 @Bean
@@ -237,8 +271,8 @@ stateDiagram-v2
 ```
 
 - **Browser**：全应用一个，`volatile` + `synchronized(launchLock)` 双重检查，线程安全；断开连接时自动重启动。
-- **Context / Page**：每个任务独立，`execute()` / `run()` 用 try-with-resources 保证异常时也释放。
-- **`PlaywrightPage`**：实现 `AutoCloseable`，`close()` 关闭其 Context。若调用 `open(url)` 手动持有页面，调用方需负责关闭；失败路径内部已补 `close()`。
+- **Context / Page**：自行启动模式下每个任务独立，`execute()` / `run()` 用 try-with-resources 保证异常时也释放。CDP 接管模式复用用户的现有上下文，只创建标签页。
+- **`PlaywrightPage`**：实现 `AutoCloseable`，自行启动模式下 `close()` 关闭其独占 Context；CDP 模式下只关闭当前标签页（`ownContext=false`），避免关掉用户浏览器。若调用 `open(url)` 手动持有页面，调用方需负责关闭；失败路径内部已补 `close()`。
 - **`close()` 幂等**：`AtomicBoolean` 保证重复调用无副作用。
 - 与 Python `with sync_playwright() as p` 的上下文管理语义对齐。
 

@@ -84,6 +84,16 @@ public class PlaywrightPage implements AutoCloseable {
     private static final String EXTRACT_JS = loadScript("extract");
 
     /**
+     * 结构化抓取：对父选择器命中的每个节点，再按子选择器逐字段取值。
+     *
+     * <p>解决 {@link #extract(String)} 只能拿到元素自身属性、innerHTML 被截断 2000
+     * 字符的问题：电商卡片常把标题/价格放在子节点，用这个 API 一次拿到干净的
+     * 字段表，文本与常用属性（title / href / src / alt）同时返回，
+     * key 规则见 {@link #extractNested(String, Map)}。</p>
+     */
+    private static final String EXTRACT_NESTED_JS = loadScript("extract-nested");
+
+    /**
      * 抓取全部超链接。
      */
     private static final String LINKS_JS = loadScript("links");
@@ -104,14 +114,26 @@ public class PlaywrightPage implements AutoCloseable {
     private final double defaultTimeout;
     private final ActionGuard actionGuard;
 
+    /**
+     * 上下文是否由本页面独占。CDP 接管模式下为 false：上下文属于用户浏览器，
+     * 任务结束只能关页面，关掉上下文会把用户已登录的窗口一起关掉。
+     */
+    private final boolean ownContext;
+
     public PlaywrightPage(BrowserContext context, Page page, PlaywrightRuntimeConfig config,
                           double defaultTimeout, ActionGuard actionGuard) {
+        this(context, page, config, defaultTimeout, actionGuard, true);
+    }
+
+    public PlaywrightPage(BrowserContext context, Page page, PlaywrightRuntimeConfig config,
+                          double defaultTimeout, ActionGuard actionGuard, boolean ownContext) {
         this.context = Objects.requireNonNull(context, "BrowserContext 不能为空");
         this.page = Objects.requireNonNull(page, "Page 不能为空");
         this.config = config == null ? new PlaywrightRuntimeConfig() : config;
         this.defaultTimeout = defaultTimeout > 0 ? defaultTimeout : 30000;
         this.actionGuard = actionGuard == null ? (risk, description, safeMode) -> {
         } : actionGuard;
+        this.ownContext = ownContext;
         this.page.setDefaultTimeout(this.defaultTimeout);
         this.page.setDefaultNavigationTimeout(this.defaultTimeout);
 
@@ -435,6 +457,32 @@ public class PlaywrightPage implements AutoCloseable {
     }
 
     /**
+     * 结构化抓取：父选择器命中每个节点后，在节点内部按子选择器逐字段取值。
+     *
+     * <p>返回每个父节点一行 Map，字段 key 规则：</p>
+     * <ul>
+     *     <li>{@code <字段名>}：子节点可见文本（多个命中以空格拼接）；</li>
+     *     <li>{@code <字段名>@title / @href / @src / @alt}：子节点对应属性；</li>
+     *     <li>{@code @id / @href / @data-spm-act-id / @data-id}：父节点自身属性。</li>
+     * </ul>
+     *
+     * <p>典型用法：电商卡片外层是链接、标题/价格/店铺在子节点，且 innerHTML 可能
+     * 超过 {@link #extract(String)} 的 2000 字符上限，此时用本方法按字段提取。</p>
+     *
+     * @param parentSelector 父节点选择器，例如商品卡片
+     * @param fields         字段名到子节点选择器的映射，可为空（此时只取父节点属性）
+     * @return 每个父节点一行的字段表，永不为 null
+     */
+    public List<Map<String, String>> extractNested(String parentSelector, Map<String, String> fields) {
+        Map<String, Object> arg = new java.util.LinkedHashMap<>();
+        arg.put("selector", parentSelector);
+        arg.put("fields", fields == null ? Map.of() : fields);
+        return parseList(evaluateJson(EXTRACT_NESTED_JS, arg),
+                new TypeReference<List<Map<String, String>>>() {
+                });
+    }
+
+    /**
      * 抓取指定属性的集合。
      *
      * @param selector  选择器
@@ -588,9 +636,14 @@ public class PlaywrightPage implements AutoCloseable {
     @Override
     public void close() {
         try {
-            context.close();
+            if (ownContext) {
+                context.close();
+            } else {
+                // CDP 模式：只关当前标签页，用户浏览器与其他标签页保持原样
+                page.close();
+            }
         } catch (RuntimeException e) {
-            log.debug("close 关闭页面上下文时忽略异常", e);
+            log.debug("close 释放页面时忽略异常", e);
         }
     }
 

@@ -7,14 +7,17 @@ import com.hzj.playwright.core.guard.DefaultActionGuard;
 import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.task.TaskRetrySupport;
+import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
 import com.hzj.playwright.provider.PlaywrightStaticConfigProvider;
+import com.hzj.playwright.provider.entity.LaunchConfig;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
 import com.microsoft.playwright.Browser;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Playwright;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
@@ -49,8 +52,10 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
                 "PlaywrightRuntimeConfigProvider 不能为空");
         this.staticConfig = staticConfig == null ? new PlaywrightStaticConfig() : staticConfig;
         this.actionGuard = actionGuard == null ? new DefaultActionGuard() : actionGuard;
-        log.info("DefaultBrowserManager 已读取启动期配置，内核: {}, 无头模式: {}",
-                this.staticConfig.getBrowserType(), this.staticConfig.isHeadless());
+        validate(this.staticConfig);
+        LaunchConfig launch = this.staticConfig.resolveLaunch();
+        log.info("DefaultBrowserManager 已读取启动期配置，启动模式: {}, 内核: {}, 无头模式: {}",
+                this.staticConfig.getLaunchMode(), launch.getBrowserType(), launch.isHeadless());
     }
 
     /**
@@ -81,18 +86,47 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
                 if (closed.get()) {
                     throw new IllegalStateException("BrowserManager 已关闭，无法再次启动浏览器");
                 }
-                current = launch(playwright, staticConfig);
+                current = isCdpMode() ? connect(playwright, staticConfig) : launch(playwright, staticConfig);
                 browser = current;
-                log.info("getBrowser 浏览器已启动，内核: {}", staticConfig.getBrowserType());
+                log.info("getBrowser 浏览器就绪，模式: {}, 内核: {}",
+                        isCdpMode() ? "CDP 接管" : "自行启动", staticConfig.resolveLaunch().getBrowserType());
             }
             return current;
         }
     }
 
+    /**
+     * 是否 CDP 接管模式，由启动期静态配置决定。
+     */
+    private boolean isCdpMode() {
+        return AbstractBrowserManager.isCdpMode(staticConfig);
+    }
+
+    /**
+     * 取得本次任务使用的上下文。
+     *
+     * <p>CDP 模式下必须复用被接管浏览器的现有上下文（通常是默认上下文），
+     * 否则新建的隔离上下文拿不到用户手工登录的 cookie 与验证票据。</p>
+     */
+    private BrowserContext resolveContext(PlaywrightRuntimeConfig runtimeConfig) {
+        Browser current = getBrowser();
+        if (!isCdpMode()) {
+            return current.newContext(buildContextOptions(runtimeConfig));
+        }
+        List<BrowserContext> contexts = current.contexts();
+        if (contexts == null || contexts.isEmpty()) {
+            throw new PlaywrightStarterException("CDP 连接没有可用上下文，请确认浏览器已打开至少一个标签页");
+        }
+        if (runtimeConfig != null && AbstractBrowserManager.hasText(runtimeConfig.getStorageStatePath())) {
+            log.warn("CDP 模式忽略 storageStatePath，登录态来自被接管的浏览器本身");
+        }
+        return contexts.get(0);
+    }
+
     @Override
     public BrowserContext newContext() {
         PlaywrightRuntimeConfig runtimeConfig = runtimeConfigProvider.getConfig();
-        return getBrowser().newContext(buildContextOptions(runtimeConfig));
+        return resolveContext(runtimeConfig);
     }
 
     @Override
@@ -150,12 +184,14 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
      */
     private PlaywrightPage createPage(PlaywrightRuntimeConfig runtimeConfig) {
         BrowserContext context = null;
+        // CDP 模式下上下文属于用户的浏览器，任务结束时只能关页面，不能关上下文
+        boolean ownContext = !isCdpMode();
         try {
-            context = getBrowser().newContext(buildContextOptions(runtimeConfig));
+            context = resolveContext(runtimeConfig);
             return new PlaywrightPage(context, context.newPage(), runtimeConfig,
-                    staticConfig.getTimeout(), actionGuard);
+                    staticConfig.resolveTimeout(), actionGuard, ownContext);
         } catch (RuntimeException e) {
-            if (context != null) {
+            if (ownContext && context != null) {
                 try {
                     context.close();
                 } catch (RuntimeException closeError) {
@@ -183,7 +219,9 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
             if (current != null && current.isConnected()) {
                 try {
                     current.close();
-                    log.info("close 浏览器已关闭");
+                    log.info("close {}", isCdpMode()
+                            ? "已断开 CDP 连接，用户浏览器保持运行"
+                            : "浏览器已关闭");
                 } catch (RuntimeException e) {
                     log.warn("close 关闭浏览器时发生异常", e);
                 }

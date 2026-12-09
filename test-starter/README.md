@@ -27,12 +27,39 @@ Starter 采用纯 Provider 模式，**不读取 `application.yml` 自动装配**
 
 示例实现见 `config/PlaywrightProviderConfig.java`：
 
-- `PlaywrightStaticConfigProvider`：浏览器内核、通道、内核目录（browsersPath）、是否下载（downloadBrowser）、无头模式、超时——**构造时读取一次**。内核来源全部在这一处配置，无需任何环境变量。
+- `PlaywrightStaticConfigProvider`：**构造时读取一次**。先用 `launchMode` 选择启动模式，两种模式各带一组参数——`LAUNCH` 读 `launch`（内核、通道、内核目录、是否下载、无头、超时），`CDP` 读 `cdp`（调试地址、连接超时、附加头）。内核来源全部在这一处配置，无需任何环境变量。
 - `PlaywrightRuntimeConfigProvider`：视口、语言、登录态、等待策略、安全模式——**每次 `newPage()` 读取**，可运行时刷新。
 
 示例把运行时配置放在 `AtomicReference` 中，`refreshRuntimeConfig()` 可让下一次任务立即生效，无需重启或重建浏览器。真实项目可改为监听配置中心推送。
 
 `application.yml` 里的 `playwright.*` 只被本示例的 Provider 手动读取，Starter 本身不绑定。
+
+### CDP 接管模式：用真实浏览器会话应对风控
+
+淘宝一类站点的滑块若返回 `error:kng6`，属于环境级拒绝：浏览器被判定为自动化，滑对也不会放过。此时换 cookie 无效——cookie 解决「你是谁」，解决不了「你像不像人」。
+
+Starter 支持直接接管用户手动打开的 Chrome：
+
+```bash
+chrome.exe --remote-debugging-port=9222 --user-data-dir=C:\tmp\chrome-cdp
+```
+
+在弹出的窗口里人工登录淘宝，然后在 `application.yml` 里把启动模式切到 CDP：
+
+```yaml
+playwright:
+  launch-mode: CDP
+  cdp-endpoint: http://127.0.0.1:9222
+```
+
+`launch-mode: CDP` 时框架只读 `cdp.*` 参数；`launch-mode: LAUNCH`（默认）时只读 `launch.*` 参数，两种模式的参数互不混用。CDP 模式没填 `cdp.endpoint` 会在启动时快速失败。
+
+几点关键语义：
+
+- 浏览器进程由用户启动，没有 Playwright 的自动化启动标记；`launch` 下的 `channel` / `headless` / `args` 全部忽略。
+- Starter 复用该浏览器的现有上下文（默认上下文），因此人工登录的 cookie 和刚解开的验证票据都在，不会因为任务重试而丢失。
+- 任务结束只关闭当前标签页，不会关掉用户的浏览器窗口；`storageStatePath` 在 CDP 模式下被忽略并给出警告。
+- 验证仍由真人完成，框架只负责检测、通知与等待，不做任何识别或绕过。
 
 ## 三、使用的三个层次
 
@@ -159,6 +186,17 @@ if (result.isIncomplete()) {
 
 示例：`/demo/paginate?start=1&end=6` 会抓到第 3 页、第 4 页发现空数据即结束；`/demo/paginate?start=1&end=6&breakPage=2&retries=1` 模拟第 2 页加载失败，返回 `lastSuccessPage=1`、`nextStartPage=2`，再用 `start=2` 调用即可接着采。
 
+淘宝真实接口：
+
+```
+GET /taobao/pages?keyword=华为&startPage=1&endPage=3&pageIntervalMs=2000
+→ {"ok":true,"totalItems":120,"lastSuccessPage":3,"nextStartPage":4,
+   "pages":[{"pageNo":1,"itemCount":47,"success":true,...}],"items":[...]}
+
+# 某页失败中断时，用断点续采（不必从头抓）
+GET /taobao/pages?keyword=华为&startPage=2&endPage=3
+```
+
 ### 层次三：站点业务层（SiteAdapter）——针对某个网站的专门适配
 
 这是「爬取淘宝 / 京东这类平台」的正确落点。
@@ -179,17 +217,19 @@ List<SiteAdapter.ProductItem> items = demoMallAdapter.search("耳机", 1);
 mvn -f test-starter/pom.xml spring-boot:run
 ```
 
-无需任何环境变量。当前配置 `channel: chrome` + 默认 `downloadBrowser: false`，启动时日志会打印 `assembly 按配置跳过内核下载`，不会下载 Chromium。
+无需任何环境变量。当前配置为 `launch-mode: CDP`（接管 `http://127.0.0.1:9222`），启动前需先按「二、CDP 接管模式」手动打开带调试端口的 Chrome 并登录淘宝。
 
-如需改用已下载好的内核，在 `application.yml` 中清空 `channel` 并指定目录：
+如需切回普通启动模式，在 `application.yml` 中改用 `launch` 段参数：
 
 ```yaml
 playwright:
-  channel: ""
-  browsers-path: D:/ms-playwright
+  launch-mode: LAUNCH
+  launch:
+    channel: chrome          # 使用系统 Chrome，不下载内核
+    headless: false
 ```
 
-驱动会从该目录读取内核，不联网下载。只有确实要驱动自行下载时才设 `download-browser: true`。
+`channel` 与 `executable-path` 互斥，二选一；也可清空 `channel` 改用 `browsers-path: D:/ms-playwright` 指定已下载内核目录。只有确实要驱动自行下载时才设 `download-browser: true`。
 
 接口（端口 8088）：
 
@@ -206,8 +246,12 @@ playwright:
 | `GET /demo/paginate?start=1&end=6` | 分页采集：抓到空页自动结束，返回断点页 |
 | `GET /demo/paginate?start=1&end=6&breakPage=2&retries=1` | 分页中途失败：停在断点，再用 `start=2` 续采 |
 | `GET /demo/notifications` | 查看示例通知器收到的通知摘要 |
-| `GET /taobao/search?keyword=华为手机&pageNo=1&humanWaitSeconds=90` | 淘宝采集：出现滑块时通知并原地等人工拖动，解开后继续；超时返回 `needHuman` |
+| `GET /taobao/search?keyword=华为手机&pageNo=1&humanWaitSeconds=90` | 单页搜索：出现滑块时通知并原地等人工拖动，解开后继续；超时返回 `needHuman` |
+| `GET /taobao/pages?keyword=华为&startPage=1&endPage=3&pageIntervalMs=2000&stopOnEmptyPage=true&humanWaitSeconds=90` | 分页采集：返回 `items`、`pages`（每页条数/耗时/失败原因）、`nextStartPage`（续采断点）；空页或失败提前结束 |
+| `GET /taobao/detail?url=https://item.taobao.com/detail.htm?id=xxx&humanWaitSeconds=90` | 商品详情采集：标题/价格/店铺/主图；出现滑块同样可等人工处理 |
 | `GET /taobao/state/import?src=D:/cookies.json&dst=D:/state/taobao.json` | 把浏览器扩展导出的 cookie 转成 Playwright storageState，并校验关键 cookie 是否带上 |
+| `GET /taobao/state/activate?path=D:/state/taobao.json` | 让后续任务使用已导入的登录态；下一次 `newPage()` 生效，无需重启。传空路径表示停用 |
+| `GET /taobao/state/current` | 查看当前生效的登录态文件路径 |
 | `GET /taobao/state/verify?path=D:/state/taobao.json` | 用指定登录态单独开一个浏览器验证：cookie 是否生效、是否仍要过滑块、能否拿到商品 |
 
 实测结果：
@@ -247,7 +291,7 @@ playwright:
 
    两个必须知道的坑：
 
-   - **cookie 解决的是「你是谁」，不解决「你像不像人」**。若 `verify` 显示 cookie 已加载但仍要过滑块，说明是浏览器指纹被判成自动化，换 cookie 无效，得换真实浏览器配置（持久化 profile）或走官方接口。
+   - **cookie 解决的是「你是谁」，不解决「你像不像人」**。若 `verify` 显示 cookie 已加载但仍要过滑块，说明浏览器指纹被判成自动化，换 cookie 无效。优先改用上文的 **CDP 接管模式**；持久化 profile 仍由 Playwright 启动，指纹问题不一定能解决；长期稳定则走官方接口。
    - UA 要么不填（用浏览器真实 UA），要么与导出 cookie 的浏览器完全一致；UA 与 cookie 的 `sgcookie` 不匹配会直接被判失败。
 
 2. **动态选择器**：站点改版时只改适配器中的选择器常量。

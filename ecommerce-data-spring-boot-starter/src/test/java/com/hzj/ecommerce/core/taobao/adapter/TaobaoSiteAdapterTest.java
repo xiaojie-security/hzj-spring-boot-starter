@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -114,6 +115,71 @@ class TaobaoSiteAdapterTest {
 
         assertThat(item.getPrice()).isNull();
         assertThat(item.getExtra()).containsEntry("data-price", "面议");
+    }
+
+    @Test
+    void shouldMapNewTaobaoCardFields() {
+        Map<String, String> row = new LinkedHashMap<>();
+        row.put("@id", "item_id_790408217434");
+        row.put("@href", "//item.taobao.com/item.htm?id=790408217434&ns=1&spm=a21n57");
+        row.put("@data-spm-act-id", "790408217434");
+        row.put("title@title", "TEST ECOSAR 2.2软件安装包毒性分析软件配置JAVA送学习教程视频");
+        row.put("title", "TEST ECOSAR 2.2软件安装包毒性分析软件配置JAVA送学习教程视频");
+        row.put("priceInt", "11");
+        row.put("sales", "200+人付款");
+        row.put("location", "广东 深圳");
+        row.put("shop", "5年老店 五星科研");
+        row.put("image@src", "https://g-search3.alicdn.com/img/bao/uploaded/i4/test.jpg");
+        row.put("badge", "24小时内发 包邮 公益宝贝");
+
+        ProductItem item = adapter().mapCard(row);
+
+        assertThat(item).isNotNull();
+        assertThat(item.getItemId()).isEqualTo("790408217434");
+        assertThat(item.getUrl()).startsWith("https://item.taobao.com/item.htm?id=790408217434");
+        assertThat(item.getTitle()).contains("ECOSAR 2.2");
+        assertThat(item.getPrice()).isEqualByComparingTo("11.00");
+        assertThat(item.getSalesCount()).isEqualTo(200L);
+        assertThat(item.getSalesCountText()).isEqualTo("200+人付款");
+        assertThat(item.getShopName()).isEqualTo("5年老店 五星科研");
+        assertThat(item.getLocation()).isEqualTo("广东 深圳");
+        assertThat(item.getImageUrl()).startsWith("https://g-search3.alicdn.com/");
+        assertThat(item.getTags()).contains("包邮");
+    }
+
+    @Test
+    void shouldPreferNestedFieldsOnParsePage() {
+        PlaywrightPage page = mock(PlaywrightPage.class);
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        when(page.extract(selectors.getItemSelector())).thenReturn(List.of(
+                ExtractedElement.builder().tag("a").attributes(Map.of("class", "doubleCardWrapperAdapt--xxx")).build()));
+        Map<String, String> row = new LinkedHashMap<>();
+        row.put("@id", "item_id_888");
+        row.put("@href", "//item.taobao.com/item.htm?id=888");
+        row.put("title", "新版结构化商品");
+        row.put("priceInt", "9");
+        when(page.extractNested(anyString(), any())).thenReturn(List.of(row));
+
+        List<ProductItem> items = adapter().parseCurrentPage(page, 1);
+
+        assertThat(items).hasSize(1);
+        assertThat(items.get(0).getItemId()).isEqualTo("888");
+        assertThat(items.get(0).getPrice()).isEqualByComparingTo("9.00");
+        verify(page).extractNested(anyString(), any());
+    }
+
+    @Test
+    void shouldMapCardPriceWithFloatPart() {
+        Map<String, String> row = new LinkedHashMap<>();
+        row.put("@href", "//item.taobao.com/item.htm?id=12345");
+        row.put("title", "带小数价格");
+        row.put("priceInt", "129");
+        row.put("priceFloat", "50");
+
+        ProductItem item = adapter().mapCard(row);
+
+        assertThat(item).isNotNull();
+        assertThat(item.getPrice()).isEqualByComparingTo("129.50");
     }
 
     @Test
@@ -219,5 +285,75 @@ class TaobaoSiteAdapterTest {
         verify(page).waitForHuman(any(), anyDouble(), anyDouble());
         assertThat(notifications).isNotEmpty();
         assertThat(notifications.get(0).get("stage")).isEqualTo("captcha");
+    }
+
+    @Test
+    void detailShouldHonorHumanWaitOptions() {
+        PlaywrightService service = mock(PlaywrightService.class);
+        PlaywrightPage page = mock(PlaywrightPage.class);
+        when(page.url()).thenReturn("https://item.taobao.com/item.htm?id=123");
+        when(page.title()).thenReturn("测试商品");
+        when(page.detectCaptcha(any())).thenReturn("selector:#nc_1_wrapper");
+        when(page.waitForHuman(any(), anyDouble(), anyDouble())).thenReturn(page);
+        when(page.extract(anyString())).thenReturn(List.of());
+        when(service.execute(any(PlaywrightTaskOptions.class), any())).thenAnswer(invocation -> {
+            Function<PlaywrightPage, ProductItem> action = invocation.getArgument(1);
+            return action.apply(page);
+        });
+
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, null);
+        PlaywrightTaskOptions options = PlaywrightTaskOptions.humanWait(5000, null);
+        ProductItem item = adapter.detail("https://item.taobao.com/item.htm?id=123", options);
+
+        assertThat(item).isNotNull();
+        assertThat(item.getItemId()).isEqualTo("123");
+        verify(page).waitForHuman(any(), anyDouble(), anyDouble());
+    }
+
+    @Test
+    void detailShouldParseNewDomStructure() {
+        PlaywrightService service = mock(PlaywrightService.class);
+        PlaywrightPage page = mock(PlaywrightPage.class);
+        when(page.url()).thenReturn("https://detail.tmall.com/item.htm?id=1080830820725");
+        when(page.title()).thenReturn("页面标题兜底");
+        when(page.detectCaptcha(any())).thenReturn(null);
+
+        // 按选择器返回新版详情页节点：标题走 title 属性，价格/店铺走 innerText，主图走 src
+        when(page.extract(anyString())).thenAnswer(invocation -> {
+            String selector = invocation.getArgument(0);
+            if (selector.contains("mainTitle--")) {
+                Map<String, String> attrs = new LinkedHashMap<>();
+                attrs.put("title", "HUAWEI Mate 90 Pro 麒麟9035 华为官方旗舰店");
+                return List.of(ExtractedElement.builder().tag("span")
+                        .text("HUAWEI Mate 90 Pro 麒麟9035 华为官方旗舰店")
+                        .attributes(attrs).build());
+            }
+            if (selector.contains("highlightPrice--")) {
+                return List.of(ExtractedElement.builder().tag("div").text("￥6999起").build());
+            }
+            if (selector.contains("shopName--")) {
+                return List.of(ExtractedElement.builder().tag("span").text("华为官方旗舰店").build());
+            }
+            if (selector.contains("mainPic--")) {
+                Map<String, String> attrs = new LinkedHashMap<>();
+                attrs.put("src", "//img.alicdn.com/imgextra/main.jpg");
+                return List.of(ExtractedElement.builder().tag("img").attributes(attrs).build());
+            }
+            return List.of();
+        });
+        when(service.execute(any())).thenAnswer(invocation -> {
+            Function<PlaywrightPage, ProductItem> action = invocation.getArgument(0);
+            return action.apply(page);
+        });
+
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, null);
+        ProductItem item = adapter.detail("https://item.taobao.com/item.htm?id=1080830820725");
+
+        assertThat(item).isNotNull();
+        assertThat(item.getItemId()).isEqualTo("1080830820725");
+        assertThat(item.getTitle()).isEqualTo("HUAWEI Mate 90 Pro 麒麟9035 华为官方旗舰店");
+        assertThat(item.getPrice()).isEqualByComparingTo("6999.00");
+        assertThat(item.getShopName()).isEqualTo("华为官方旗舰店");
+        assertThat(item.getImageUrl()).isEqualTo("https://img.alicdn.com/imgextra/main.jpg");
     }
 }

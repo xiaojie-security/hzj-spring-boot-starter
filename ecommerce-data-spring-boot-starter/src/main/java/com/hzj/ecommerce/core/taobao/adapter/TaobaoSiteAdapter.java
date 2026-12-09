@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Matcher;
@@ -271,7 +272,45 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                                                  PlaywrightTaskOptions taskOptions) {
         assertHumanGate(page, taskOptions);
         List<ExtractedElement> elements = waitItems(page, taskOptions);
-        List<ProductItem> items = new ArrayList<>(elements.size());
+        List<ProductItem> items = mapElements(page, elements, pageNo);
+        if (items.isEmpty() && !isEmptyResultPage(page)) {
+            throw selectorFailure(page);
+        }
+        return items;
+    }
+
+    /**
+     * 把卡片元素集合映射为商品列表。
+     *
+     * <p>优先走「卡片内子选择器」结构化提取：新版淘宝把标题/价格放在卡片子节点里，
+     * 卡片自身已没有 data-* 商品字段。结构化结果为空（例如业务侧换回了老版页面）
+     * 时自动回退到旧的逐属性映射。</p>
+     */
+    private List<ProductItem> mapElements(PlaywrightPage page, List<ExtractedElement> elements, int pageNo) {
+        List<Map<String, String>> rows = List.of();
+        if (page != null && !elements.isEmpty()) {
+            List<Map<String, String>> nested = page.extractNested(
+                    selectors.getItemSelector(), selectors.getCardFieldSelectors());
+            if (nested != null) {
+                rows = nested;
+            }
+        }
+        List<ProductItem> items = new ArrayList<>();
+        if (!rows.isEmpty()) {
+            for (Map<String, String> row : rows) {
+                ProductItem item = mapCard(row);
+                if (item == null) {
+                    continue;
+                }
+                applySource(item, pageNo);
+                if (item.isValid()) {
+                    items.add(item);
+                }
+            }
+            if (!items.isEmpty()) {
+                return items;
+            }
+        }
         for (ExtractedElement element : elements) {
             ProductItem item = mapItem(element);
             if (item == null) {
@@ -282,14 +321,94 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                 items.add(item);
             }
         }
-        if (items.isEmpty() && !isEmptyResultPage(page)) {
-            throw selectorFailure(page);
-        }
         return items;
     }
 
     /**
-     * 把列表项元素映射为统一商品模型。
+     * 把一行结构化字段映射为统一商品模型（新版淘宝卡片）。
+     *
+     * <p>字段来自 {@code PlaywrightPage.extractNested}：普通 key 是子节点文本，
+     * {@code 字段@属性} 是子节点属性，{@code @id/@href} 是卡片自身属性。</p>
+     */
+    protected ProductItem mapCard(Map<String, String> row) {
+        if (row == null || row.isEmpty()) {
+            return null;
+        }
+        String href = firstNotBlank(row.get("@href"), row.get("href"));
+        String url = absoluteUrl(href);
+        String itemId = firstNotBlank(itemIdFromCardId(row.get("@id")), itemIdFromUrl(url));
+        String title = firstNotBlank(row.get("title@title"), row.get("title"));
+        if (itemId == null && url == null && title == null) {
+            return null;
+        }
+
+        String priceText = firstNotBlank(
+                row.get("priceInt@title"), row.get("priceInt"), row.get("price"));
+        String floatPart = firstNotBlank(row.get("priceFloat"));
+        if (priceText != null && floatPart != null && !priceText.contains(".")) {
+            priceText = priceText + "." + floatPart;
+        }
+        String salesText = firstNotBlank(row.get("sales"), row.get("sales@title"));
+        String image = firstNotBlank(row.get("image@src"), row.get("image"));
+        String shop = firstNotBlank(row.get("shop"), row.get("shop@title"));
+
+        ProductItem item = ProductItem.builder()
+                .itemId(itemId)
+                .title(normalizeSpace(title))
+                .url(url)
+                .imageUrl(absoluteUrl(image))
+                .price(parsePrice(priceText))
+                .salesCount(parseCount(salesText))
+                .salesCountText(normalizeSpace(salesText))
+                .shopName(normalizeSpace(shop))
+                .location(normalizeSpace(row.get("location")))
+                .build();
+        if (item.getPrice() == null) {
+            item.putExtra("data-price", trimToNull(priceText));
+        }
+        collectTagsFromRow(row, item);
+        return item;
+    }
+
+    /**
+     * 归一化空白：把换行、连续空格压成单个空格，避免 innerText 里的换行污染字段。
+     */
+    private String normalizeSpace(String value) {
+        String trimmed = trimToNull(value);
+        return trimmed == null ? null : trimmed.replaceAll("\\s+", " ");
+    }
+
+    /**
+     * 从卡片 id 属性（如 {@code item_id_790408217434}）里提取商品 ID。
+     */
+    private String itemIdFromCardId(String cardId) {
+        if (cardId == null) {
+            return null;
+        }
+        int index = cardId.lastIndexOf('_');
+        String candidate = index >= 0 ? cardId.substring(index + 1) : cardId;
+        return candidate.matches("\\d+") ? candidate : null;
+    }
+
+    /**
+     * 从结构化行里的徽标 / 店铺等文案补充标签。
+     */
+    private void collectTagsFromRow(Map<String, String> row, ProductItem item) {
+        StringBuilder source = new StringBuilder();
+        for (String value : row.values()) {
+            if (value != null) {
+                source.append(value).append(' ');
+            }
+        }
+        String text = source.toString();
+        addTagIfContains(item, text, "包邮", "包邮");
+        addTagIfContains(item, text, "天猫", "天猫");
+        addTagIfContains(item, text, "tmall", "天猫");
+        addTagIfContains(item, text, "旗舰店", "旗舰店");
+    }
+
+    /**
+     * 把列表项元素映射为统一商品模型（老版页面属性结构）。
      */
     @Override
     protected ProductItem mapItem(ExtractedElement element) {
@@ -351,7 +470,8 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     public ProductItem detail(String url, PlaywrightTaskOptions taskOptions) {
         Function<PlaywrightPage, ProductItem> action = page -> {
             page.open(url);
-            assertHumanGate(page);
+            // 详情页同样要遵守任务级人工接管选项，否则带 humanWait 的调用仍会在滑块前直接失败
+            assertHumanGate(page, taskOptions);
             ProductItem item = new ProductItem();
             applySource(item, null);
             item.setUrl(page.url());

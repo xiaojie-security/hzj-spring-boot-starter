@@ -10,6 +10,7 @@ import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
 import com.hzj.playwright.core.service.impl.DefaultPlaywrightService;
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
+import com.hzj.playwright.provider.entity.LaunchConfig;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
 import com.hzj.playwright.provider.entity.WaitUntil;
@@ -43,9 +44,11 @@ class PlaywrightSmokeTest {
         String url = resource.toExternalForm();
 
         PlaywrightStaticConfig staticConfig = PlaywrightStaticConfig.builder()
-                .channel("chrome")
-                .headless(true)
-                .timeout(15000)
+                .launch(LaunchConfig.builder()
+                        .channel("chrome")
+                        .headless(true)
+                        .timeout(15000)
+                        .build())
                 .build();
         PlaywrightRuntimeConfigProvider runtimeProvider = () -> PlaywrightRuntimeConfig.builder()
                 .waitUntil(WaitUntil.LOAD)
