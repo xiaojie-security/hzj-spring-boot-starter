@@ -35,10 +35,12 @@ public class CaptchaDetector extends AbstractChallengeDetector {
             "security code");
 
     /**
-     * 默认选择器：验证码输入框与验证码图片的常见命名。
+     * 默认选择器：验证码输入框与验证码图片的通用命名。
+     *
+     * <p>只放跨站点的命名习惯；{@code #J_CheckCode} 这类站点专有 id 由站点层
+     * （{@code TaobaoSelectors}）注入，内置实现不掺站点特征。</p>
      */
     public static final List<String> DEFAULT_SELECTORS = List.of(
-            "#J_CheckCode",
             "#captcha",
             "input[name*=\"captcha\"]",
             "input[id*=\"captcha\"]",

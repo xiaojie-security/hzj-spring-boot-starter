@@ -14,24 +14,31 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * 检测器链：按顺序执行所有检测器，第一个命中即返回。
+ * 检测器链：<b>人机校验检测的统一执行入口</b>，按顺序执行所有检测器，第一个命中即返回。
  *
  * <p>本身也实现 {@link ChallengeDetector}（组合模式），因此可以像单个检测器一样
  * 直接交给 {@code PlaywrightPage.waitForHuman(...)}，也可以再被别的链嵌套。</p>
  *
- * <h2>注入方式</h2>
+ * <h2>装配方式</h2>
+ * <p>Starter 只提供「接口 + 管理器 + 两个内置实现」，链由 Spring 构造器装配：</p>
  * <pre>{@code
  * // 1) 代码里显式组装（顺序由 detector.order() 决定）
  * ChallengeDetector chain = ChallengeDetectorManager.of(
  *         HumanVerificationDetector.defaults(),
  *         CaptchaDetector.defaults());
  *
- * // 2) Spring：把容器里所有 ChallengeDetector Bean 自动收进来
+ * // 2) Spring：容器里所有 ChallengeDetector Bean 自动收进链，
+ * //    内置实现是否参与由 PlaywrightStaticConfig#detector 的开关决定
  * @Bean
- * ChallengeDetectorManager challengeDetectorManager(List<ChallengeDetector> detectors) {
- *     return new ChallengeDetectorManager(detectors);
+ * ChallengeDetectorManager challengeDetectorManager(DetectorConfig config,
+ *                                                   List<ChallengeDetector> detectors) {
+ *     return DetectorChains.build(config, detectors);
  * }
  * }</pre>
+ *
+ * <h2>扩展方式</h2>
+ * <p>外部只需要实现 {@link ChallengeDetector} 并注册为 Bean，名字（{@link #name()}）
+ * 与内置实现相同时覆盖内置实现，因此可以在保留默认兜底的前提下替换某一种检测策略。</p>
  *
  * <p>容错约定：单个检测器抛异常只记 debug 日志并跳过，不影响链上其他检测器——
  * 检测是附属能力，不能因为一个选择器写错把采集任务带崩。</p>
@@ -44,8 +51,11 @@ public class ChallengeDetectorManager implements ChallengeDetector {
     private final String name;
 
     /**
-     * 用一组检测器组装链；传空（或全为 {@code null}）时使用默认链
-     * （{@link HumanVerificationDetector} + {@link CaptchaDetector}）。
+     * 用一组检测器组装链。
+     *
+     * <p><b>空集合就是空链</b>：不检测、直接返回 {@code null}。这里刻意不做「空则回退默认链」
+     * 的兜底——否则配置里关掉检测器也关不掉，默认链的注入只能由装配层
+     * （{@code DetectorChains.build}）按开关决定。需要默认链请显式调用 {@link #defaults()}。</p>
      *
      * @param detectors 检测器集合，可为空
      */
@@ -56,10 +66,6 @@ public class ChallengeDetectorManager implements ChallengeDetector {
                     .filter(Objects::nonNull)
                     .sorted(Comparator.comparingInt(ChallengeDetector::order))
                     .forEach(ordered::add);
-        }
-        if (ordered.isEmpty()) {
-            ordered.add(HumanVerificationDetector.defaults());
-            ordered.add(CaptchaDetector.defaults());
         }
         this.detectors = List.copyOf(ordered);
         this.name = "chain[" + this.detectors.stream()
@@ -74,7 +80,16 @@ public class ChallengeDetectorManager implements ChallengeDetector {
      * @return 检测器链
      */
     public static ChallengeDetectorManager defaults() {
-        return new ChallengeDetectorManager(null);
+        return of(HumanVerificationDetector.defaults(), CaptchaDetector.defaults());
+    }
+
+    /**
+     * 空链：不含任何检测器，{@link #detect} 恒返回 {@code null}。
+     *
+     * @return 空链
+     */
+    public static ChallengeDetectorManager empty() {
+        return new ChallengeDetectorManager(List.of());
     }
 
     /**
@@ -85,6 +100,15 @@ public class ChallengeDetectorManager implements ChallengeDetector {
      */
     public static ChallengeDetectorManager of(ChallengeDetector... detectors) {
         return new ChallengeDetectorManager(detectors == null ? null : List.of(detectors));
+    }
+
+    /**
+     * 链上是否没有任何检测器。
+     *
+     * @return true 表示空链，检测恒为未命中
+     */
+    public boolean isEmpty() {
+        return detectors.isEmpty();
     }
 
     @Override

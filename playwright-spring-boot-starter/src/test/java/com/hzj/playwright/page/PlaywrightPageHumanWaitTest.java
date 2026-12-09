@@ -111,4 +111,36 @@ class PlaywrightPageHumanWaitTest {
         assertThat(hit.type()).isEqualTo(ChallengeType.CAPTCHA);
         assertThat(hit.reason()).isEqualTo("keyword:请输入验证码");
     }
+
+    /**
+     * 没有配置任何检测器（装配层关掉检测、或直接 new 页面）时，
+     * 检测恒为未命中，等待立即返回，不抛异常。
+     */
+    @Test
+    void shouldDoNothingWhenNoDetectorConfigured() {
+        Locator body = mock(Locator.class);
+        when(body.innerText(any(Locator.InnerTextOptions.class))).thenReturn("请拖动下方滑块完成验证");
+        PlaywrightPage page = newPage(mockRawPage(body));
+
+        assertThat(page.detectChallenge(null)).isNull();
+        assertThat(page.waitForHuman(null, 2000, 50)).isSameAs(page);
+        assertThat(page.assertNoChallenge(null)).isSameAs(page);
+    }
+
+    /**
+     * 不传检测器时使用页面级默认检测器（由装配层注入的检测链）。
+     */
+    @Test
+    void shouldUsePageLevelDefaultDetector() {
+        Locator body = mock(Locator.class);
+        when(body.innerText(any(Locator.InnerTextOptions.class))).thenReturn("请输入验证码");
+        PlaywrightPage page = new PlaywrightPage(mock(BrowserContext.class), mockRawPage(body),
+                new PlaywrightRuntimeConfig(), 5000, null, true,
+                ChallengeDetectorManager.defaults());
+
+        ChallengeHit hit = page.detectChallenge(null);
+
+        assertThat(hit).isNotNull();
+        assertThat(hit.type()).isEqualTo(ChallengeType.CAPTCHA);
+    }
 }

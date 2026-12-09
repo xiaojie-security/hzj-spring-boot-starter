@@ -129,10 +129,23 @@ class ChallengeDetectorManagerTest {
         assertThat(manager.detect(mock(Page.class))).isNull();
     }
 
+    /**
+     * 空集合就是空链，不再隐式回退默认链：配置里关掉检测器必须真的关得掉。
+     */
     @Test
-    void shouldFallBackToDefaultChainWhenEmpty() {
+    void shouldStayEmptyWhenNoDetectorGiven() {
         ChallengeDetectorManager manager = new ChallengeDetectorManager(List.of());
 
+        assertThat(manager.isEmpty()).isTrue();
+        assertThat(manager.detectors()).isEmpty();
+        assertThat(manager.detect(mock(Page.class))).isNull();
+    }
+
+    @Test
+    void shouldBuildDefaultChainExplicitly() {
+        ChallengeDetectorManager manager = ChallengeDetectorManager.defaults();
+
+        assertThat(manager.isEmpty()).isFalse();
         assertThat(manager.detectors()).hasSize(2);
         assertThat(manager.detectors().get(0)).isInstanceOf(HumanVerificationDetector.class);
         assertThat(manager.detectors().get(1)).isInstanceOf(CaptchaDetector.class);

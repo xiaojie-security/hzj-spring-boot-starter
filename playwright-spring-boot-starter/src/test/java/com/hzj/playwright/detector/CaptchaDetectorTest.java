@@ -22,6 +22,19 @@ import static org.mockito.Mockito.when;
  */
 class CaptchaDetectorTest {
 
+    /**
+     * 边界回归：内置选择器只保留跨站点命名，站点专有 id（如 {@code #J_CheckCode}）
+     * 必须由站点层注入。
+     */
+    @Test
+    void defaultsShouldCarryNoSiteSpecificSelector() {
+        CaptchaDetector detector = CaptchaDetector.defaults();
+
+        assertThat(detector.selectors()).doesNotContain("#J_CheckCode");
+        assertThat(detector.selectors()).contains("img[src*=\"captcha\"]");
+        assertThat(detector.urlPatterns()).isEmpty();
+    }
+
     @Test
     void shouldMatchCaptchaKeyword() {
         Page page = mock(Page.class);

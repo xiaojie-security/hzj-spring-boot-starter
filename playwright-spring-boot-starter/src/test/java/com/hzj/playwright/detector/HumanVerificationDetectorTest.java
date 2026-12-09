@@ -30,6 +30,20 @@ class HumanVerificationDetectorTest {
         return hit == null ? null : hit.detector();
     }
 
+    /**
+     * 边界回归：Starter 的内置检测器不带任何站点特征。
+     * 选择器（{@code #nc_1_wrapper}、{@code #baxia-dialog}）与 URL 特征（{@code punish}）
+     * 属于站点知识，必须由站点层注入，否则「通用实现」会偷偷变成阿里专属实现。
+     */
+    @Test
+    void defaultsShouldCarryNoSiteSpecificFeature() {
+        HumanVerificationDetector detector = HumanVerificationDetector.defaults();
+
+        assertThat(detector.selectors()).isEmpty();
+        assertThat(detector.urlPatterns()).isEmpty();
+        assertThat(detector.keywords()).isNotEmpty();
+    }
+
     @Test
     void shouldMatchUrlPattern() {
         Page page = mock(Page.class);

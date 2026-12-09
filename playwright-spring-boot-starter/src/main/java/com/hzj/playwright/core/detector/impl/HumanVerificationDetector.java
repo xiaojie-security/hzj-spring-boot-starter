@@ -11,12 +11,12 @@ import java.util.List;
  *
  * <h2>判定维度</h2>
  * <ol>
- *     <li>URL 特征：默认关闭（各站点 punish 路径不同），淘宝在
- *         {@code TaobaoSelectors} 里配置 {@code _____tmd_____ / punish / x5sec}；</li>
+ *     <li>URL 特征：默认关闭（各站点 punish 路径不同），由站点层提供
+ *         （淘宝是 {@code _____tmd_____ / punish / x5sec}）；</li>
  *     <li>可见 iframe 的 src：兼容校验弹层刚插入、内容还没加载完的情况；</li>
- *     <li>选择器：nocc 滑块容器（{@code #nc_1_wrapper} / {@code .nc-container}）与
- *         baxia 弹窗（{@code #baxia-dialog}）；</li>
- *     <li>可见文案：文案相对稳定的站点兜底。</li>
+ *     <li>选择器：默认关闭。{@code #nc_1_wrapper} / {@code #baxia-dialog} 这类是站点
+ *         风控组件的命名，属于站点知识，由站点层注入；</li>
+ *     <li>可见文案：跨站点通用部分，内置 18 条中英文文案，其余维度靠站点层补。</li>
  * </ol>
  *
  * <p><b>只看可见作用域</b>：验证通过后淘宝会把 punish iframe 隐藏而非移除，
@@ -50,35 +50,26 @@ public class HumanVerificationDetector extends AbstractChallengeDetector {
             "unusual traffic");
 
     /**
-     * 默认选择器：nocc 滑块与 baxia 风控弹窗，均为跨站点通用结构。
-     */
-    public static final List<String> DEFAULT_SELECTORS = List.of(
-            "#baxia-dialog",
-            ".baxia-dialog",
-            "#baxia-dialog-content",
-            "#nc_1_wrapper",
-            ".nc-container",
-            ".nc_scale",
-            "#nocaptcha",
-            "iframe[src*=\"punish\"]",
-            "iframe[src*=\"_____tmd_____\"]");
-
-    /**
      * 构造人机校验检测器；参数传 {@code null} 表示使用默认值，传空列表表示关闭该维度。
      *
+     * <p><b>选择器默认关闭</b>：{@code #nc_1_wrapper}、{@code #baxia-dialog} 这类结构属于
+     * 具体站点的风控组件命名，不是跨站点知识，因此内置实现不提供任何选择器，由站点层
+     * （例如 {@code TaobaoSelectors}）通过 {@link #HumanVerificationDetector(List, List, List)}
+     * 注入。这样本类只剩「跨站点文案 + 扫描机制」，不掺杂任何站点特征。</p>
+     *
      * @param keywords    页面可见文案关键词
-     * @param selectors   校验容器选择器
+     * @param selectors   校验容器选择器，{@code null} 表示不启用该维度
      * @param urlPatterns URL 片段（同时用于子 frame 地址与可见 iframe src）
      */
     @Builder
     public HumanVerificationDetector(List<String> keywords, List<String> selectors, List<String> urlPatterns) {
         super(keywords == null ? DEFAULT_KEYWORDS : keywords,
-                selectors == null ? DEFAULT_SELECTORS : selectors,
+                selectors == null ? List.of() : selectors,
                 urlPatterns == null ? List.of() : urlPatterns);
     }
 
     /**
-     * 默认实例：内置关键词与选择器，URL 特征关闭。
+     * 默认实例：只用内置关键词，选择器与 URL 特征由站点层补充。
      *
      * @return 检测器
      */
