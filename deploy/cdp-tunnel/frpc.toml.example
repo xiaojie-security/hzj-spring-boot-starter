@@ -1,0 +1,27 @@
+# frp 客户端配置模板：复制成 frpc.toml，改 3 个地方就能用
+# 版本要求 v0.52.0+（与 frps 保持一致）
+#
+# 启动：frpc.exe -c frpc.toml
+
+# 1) 你的服务器地址（客户端是主动出站连接，不需要公网 IP，也不需要开路由端口）
+serverAddr = "cdp.example.com"
+serverPort = 7000
+
+# 2) 与 frps.toml 里完全一致的 token
+auth.method = "token"
+auth.token = "REPLACE_WITH_LONG_RANDOM_TOKEN"
+
+# 3) remotePort 由服务端分配，每个客户一个，不能重复
+#    这里 19223 只对应这一台客户机
+[[proxies]]
+name = "cdp-9222"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 9222
+remotePort = 19223
+
+# 注意：
+# - TCP 隧道不做 HTTP 头处理，hostHeaderRewrite 只对 type = "http" 生效，这里加了也没用。
+#   应用侧用 IP 访问（127.0.0.1:19223 或 10.0.0.5:19223）即可通过 Chrome 的 Host 校验，
+#   用域名访问会 403，那时才需要在前面加 nginx 改 Host。
+# - 客户端断线会自动重连，重连后 remotePort 保持不变，服务端配置无需改动。
