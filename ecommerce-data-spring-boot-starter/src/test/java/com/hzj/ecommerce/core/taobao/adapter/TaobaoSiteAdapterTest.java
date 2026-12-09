@@ -271,7 +271,7 @@ class TaobaoSiteAdapterTest {
         ChallengeDetector detector = mockDetector();
         when(detector.detect(raw)).thenReturn(ChallengeHit.of(
                 ChallengeType.HUMAN_VERIFICATION, "human-verification", "iframe-src:_____tmd_____", null));
-        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(mock(PlaywrightService.class), selectors, detector);
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(mock(PlaywrightService.class), selectors, List.of(detector));
 
         assertThatThrownBy(() -> adapter.parseCurrentPage(page, 1))
                 .isInstanceOf(HumanChallengeException.class)
@@ -292,7 +292,7 @@ class TaobaoSiteAdapterTest {
                 ChallengeHit.of(ChallengeType.HUMAN_VERIFICATION, "human-verification",
                         "iframe-src:_____tmd_____", null),
                 null);
-        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(mock(PlaywrightService.class), selectors, detector);
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(mock(PlaywrightService.class), selectors, List.of(detector));
         when(page.waitForSelector(anyString(), anyDouble())).thenReturn(page);
         when(page.extract(selectors.getItemSelector())).thenReturn(List.of(
                 ExtractedElement.builder()
@@ -337,7 +337,7 @@ class TaobaoSiteAdapterTest {
             return action.apply(page);
         });
 
-        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, detector);
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, List.of(detector));
         PlaywrightTaskOptions options = PlaywrightTaskOptions.humanWait(5000, null);
         ProductItem item = adapter.detail("https://item.taobao.com/item.htm?id=123", options);
 
@@ -383,7 +383,7 @@ class TaobaoSiteAdapterTest {
             return action.apply(page);
         });
 
-        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, detector);
+        TaobaoSiteAdapter adapter = new TaobaoSiteAdapter(service, selectors, List.of(detector));
         ProductItem item = adapter.detail("https://item.taobao.com/item.htm?id=1080830820725");
 
         assertThat(item).isNotNull();
