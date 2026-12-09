@@ -6,10 +6,18 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.WaitUntilState;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 /**
  * 一次性勘探：参数表两类节点的语义顺序；描述页懒加载与滚动的影响。
+ *
+ * <p><b>默认不参与构建</b>：连本机 9222 的 Chrome 打真实天猫页面并滚动几轮，
+ * 单跑分钟级。勘探结论已固化进 {@code extract-params.js}（两类节点分开取值）
+ * 与 {@code extract-desc-images.js}（读 data-src 而非 src）。</p>
+ *
+ * <p>需要重新勘探时：{@code mvn test -Dplaywright.probe=true -Dtest=DetailFixProbeTest}</p>
  */
+@EnabledIfSystemProperty(named = "playwright.probe", matches = "true")
 class DetailFixProbeTest {
 
     private static final String ITEM = "https://detail.tmall.com/item.htm?id=1077813198009";

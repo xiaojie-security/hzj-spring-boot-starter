@@ -6,10 +6,18 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.WaitUntilState;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 /**
  * 一次性勘探：描述页 img 数量随时间的变化，判断该等多久、该等什么条件。
+ *
+ * <p><b>默认不参与构建</b>：连本机 9222 的 Chrome 打真实天猫页面，还会按秒轮询等图片加载，
+ * 单跑就是分钟级。勘探结论已经落到 {@code TaobaoSelectors.descRenderMillis} 与
+ * {@code extract-desc-images.js} 里，平时回归不需要重跑。</p>
+ *
+ * <p>需要重新勘探时：{@code mvn test -Dplaywright.probe=true -Dtest=DescTimingProbeTest}</p>
  */
+@EnabledIfSystemProperty(named = "playwright.probe", matches = "true")
 class DescTimingProbeTest {
 
     private static final String ITEM = "https://detail.tmall.com/item.htm?id=1077813198009";

@@ -6,10 +6,18 @@ import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import com.microsoft.playwright.options.WaitUntilState;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 /**
  * 一次性勘探：描述页 img 的真实地址藏在哪个属性里。
+ *
+ * <p><b>默认不参与构建</b>：它会连上本机 9222 的 Chrome 打开真实天猫商品页再抓 DOM，
+ * 既慢（单次导航 + 等待以十秒计）又会占用调用方的浏览器（开标签页、可能触发人机校验）。
+ * 放在默认 test 里会让一次普通回归变成几分钟的「真站巡检」，而且结果还依赖网络与账号状态。</p>
+ *
+ * <p>需要重新勘探时显式开启：{@code mvn test -Dplaywright.probe=true -Dtest=DescAttrProbeTest}</p>
  */
+@EnabledIfSystemProperty(named = "playwright.probe", matches = "true")
 class DescAttrProbeTest {
 
     private static final String ITEM = "https://detail.tmall.com/item.htm?id=1077813198009";
