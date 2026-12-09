@@ -278,11 +278,25 @@ playwright:
 | `GET /demo/notifications` | 查看示例通知器收到的通知摘要 |
 | `GET /taobao/search?keyword=华为手机&pageNo=1&humanWaitSeconds=90` | 单页搜索：出现滑块时通知并原地等人工拖动，解开后继续；超时返回 `needHuman` |
 | `GET /taobao/pages?keyword=华为&startPage=1&endPage=3&pageIntervalMs=2000&stopOnEmptyPage=true&humanWaitSeconds=90` | 分页采集：返回 `items`、`pages`（每页条数/耗时/失败原因）、`nextStartPage`（续采断点）；空页或失败提前结束 |
-| `GET /taobao/detail?url=https://item.taobao.com/detail.htm?id=xxx&humanWaitSeconds=90` | 商品详情采集：标题/价格/店铺/主图；出现滑块同样可等人工处理 |
+| `POST /taobao/detail` | 商品详情采集：标题/价格/店铺/主图；出现滑块同样可等人工处理。请求体见下方示例，`exportPath=true` 时额外导出 `商品详情.xlsx` |
 | `GET /taobao/state/import?src=D:/cookies.json&dst=D:/state/taobao.json` | 把浏览器扩展导出的 cookie 转成 Playwright storageState，并校验关键 cookie 是否带上 |
 | `GET /taobao/state/activate?path=D:/state/taobao.json` | 让后续任务使用已导入的登录态；下一次 `newPage()` 生效，无需重启。传空路径表示停用 |
 | `GET /taobao/state/current` | 查看当前生效的登录态文件路径 |
 | `GET /taobao/state/verify?path=D:/state/taobao.json` | 用指定登录态单独开一个浏览器验证：cookie 是否生效、是否仍要过滑块、能否拿到商品 |
+
+`/taobao/detail` 用 POST + JSON body，因为商品详情页地址带一堆埋点与推广参数，
+里面的 `&` 一旦出现在 query string 就会被当成参数分隔符，后面的 `id` 直接丢失
+（天猫对无 id 的详情页返回 `204 No Content`，浏览器只报 `net::ERR_ABORTED`）。
+
+```bash
+curl -X POST http://localhost:8088/taobao/detail \
+  -H "Content-Type: application/json" \
+  -d '{"itemId":"1077813198009","cdpEndpoint":"http://127.0.0.1:9222","exportPath":true,"exportDir":"D:/导出"}'
+```
+
+- `url` 与 `itemId` 二选一，`itemId` 优先；`url` 必须含 `id=数字`，否则入口直接拒绝
+- `exportPath=true` 时响应变成 `{ok, detail, exportFile, exportRows, exportError}`，
+  导出失败不影响已采到的详情
 
 实测结果：
 

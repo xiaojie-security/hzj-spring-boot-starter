@@ -14,10 +14,13 @@ import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.provider.entity.CdpConfig;
+import com.hzj.test.dto.DetailRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -140,62 +143,53 @@ public class TaobaoController {
         body.put("items", result.getItems());
 
         if (exportPath) {
-            // 目录可直接传给 write：ExportManager 会判断是目录还是文件，并自动拼上「商品列表.xlsx」
-            ExportTable table = ProductExports.items(result.getItems());
-            Path directory = (exportDir == null || exportDir.isBlank())
-                    ? Path.of(System.getProperty("user.home"), "Desktop")
-                    : Path.of(exportDir);
-            try {
-                Path file = exportManager.write(table, ExportFormat.EXCEL, directory);
-                log.info("导出完成: file={}, rows={}", file, table.rowCount());
-                body.put("exportFile", file.toString());
-                body.put("exportRows", table.rowCount());
-            } catch (RuntimeException e) {
-                // 导出失败不影响已采到的数据，按本接口约定放进返回值
-                log.warn("导出失败: dir={}, {}", directory, e.getMessage());
-                body.put("exportError", e.getClass().getSimpleName() + ": " + e.getMessage());
-            }
+            exportTo(ProductExports.items(result.getItems()), exportDir, body);
         }
 
         return body;
     }
 
     /**
-     * 商品详情采集：传入商品详情页地址或商品 id，出现滑块时同样可等待人工处理。
+     * 商品详情采集：请求体传入商品详情页地址或商品 id，出现滑块时同样可等待人工处理。
      *
-     * <p><b>推荐传 {@code itemId}</b>。详情页地址里通常带好几个 {@code &}，一旦作为 query
-     * 参数传入而没有整体 URL 编码，{@code &} 会被当成参数分隔符，后面的 {@code id}
-     * 就丢了；天猫对没有 id 的详情页返回 {@code 204 No Content}，Chromium 把主文档 204
-     * 视为导航取消，Playwright 侧只看到 {@code net::ERR_ABORTED}，完全看不出是丢参。</p>
+     * <p><b>为什么是 POST + JSON body</b>：详情页地址一般是从别处整条复制的，带一堆
+     * 埋点与推广参数。放进 query string 时 {@code &} 会被当成参数分隔符，后面的
+     * {@code id} 直接丢失；天猫对没有 id 的详情页返回 {@code 204 No Content}，
+     * Chromium 把主文档 204 视为导航取消，Playwright 侧只看到
+     * {@code net::ERR_ABORTED}，完全看不出是丢参。搬进 body 后 {@code &} 只是普通字符，
+     * 不存在编码陷阱，也不受代理 URL 长度限制。</p>
      *
-     * @param url      详情页完整地址，与 itemId 二选一
-     * @param itemId   商品 id（纯数字），优先级高于 url
-     * @param humanWaitSeconds 出现人机校验时的等待秒数
-     * @param cdpEndpoint      本次任务要接管的 CDP 端点
-     * @return 商品详情，或结构化的失败原因
+     * @param request 详情请求体，{@code url} 与 {@code itemId} 二选一
+     * @return 未开启导出时直接返回商品详情；开启后返回详情与导出结果
      */
-    @GetMapping("/detail")
-    public Object detail(@RequestParam(value = "url", required = false) String url,
-                         @RequestParam(value = "itemId", required = false) String itemId,
-                         @RequestParam(value = "humanWaitSeconds",
-                                 defaultValue = "" + DEFAULT_HUMAN_WAIT_SECONDS) long humanWaitSeconds,
-                         @RequestParam(value = "cdpEndpoint", required = false) String cdpEndpoint) {
+    @PostMapping("/detail")
+    public Object detail(@RequestBody DetailRequest request) {
         String target;
         try {
-            target = resolveDetailUrl(url, itemId);
+            target = resolveDetailUrl(request.getUrl(), request.getItemId());
         } catch (IllegalArgumentException e) {
             log.warn("淘宝详情参数不合法: {}", e.getMessage());
             return invalidRequestBody(e.getMessage());
         }
+        ProductDetail item;
         try {
-            ProductDetail item = siteAdapter.detail(target, taskOptions(humanWaitSeconds, cdpEndpoint));
-            log.info("淘宝详情完成: url={}, title={}", target, item == null ? null : item.getTitle());
-            return item;
+            item = siteAdapter.detail(target,
+                    taskOptions(request.getHumanWaitSeconds(), request.getCdpEndpoint()));
         } catch (HumanChallengeException e) {
             return needHumanBody(e);
         } catch (TaobaoLoginRequiredException e) {
             return needLoginBody(e);
         }
+        log.info("淘宝详情完成: url={}, title={}", target, item == null ? null : item.getTitle());
+        if (!request.isExportPath()) {
+            return item;
+        }
+        // 导出与采集解耦：导出失败时详情照常返回，失败原因放在 exportError 里
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ok", true);
+        body.put("detail", item);
+        exportTo(ProductExports.detail(item), request.getExportDir(), body);
+        return body;
     }
 
     /**
@@ -223,10 +217,9 @@ public class TaobaoController {
         String target = url.trim();
         if (!ITEM_ID_IN_URL.matcher(target).find()) {
             throw new IllegalArgumentException(
-                    "url 里找不到商品 id。最可能的原因是把完整详情页地址作为 query 参数传入时"
-                            + "没有整体 URL 编码，& 被当成了参数分隔符，id 及之后的参数全部丢失。"
-                            + "正确做法：用 curl --data-urlencode 传 url，或直接改传 itemId。"
-                            + "当前收到的地址: " + target);
+                    "url 里找不到商品 id（应包含形如 ?id=123 的参数）。"
+                            + "请确认这是商品详情页地址，而不是店铺页或搜索页；"
+                            + "或直接改传 itemId。当前收到的地址: " + target);
         }
         return target;
     }
@@ -272,6 +265,34 @@ public class TaobaoController {
         body.put("needLogin", true);
         body.put("message", e.getMessage());
         return body;
+    }
+
+    /**
+     * 把二维表写到磁盘，结果并入响应体。
+     *
+     * <p>成功给文件路径与行数，失败给原因，<b>两者都不影响已采到的数据</b>——
+     * 导出只是附加动作，不该让一次成功的采集变成失败响应。</p>
+     *
+     * <p>目录可直接传：{@code ExportManager} 会判断是目录还是文件，
+     * 是目录时自动拼上「表名.xlsx」。</p>
+     *
+     * @param table     待导出的二维表
+     * @param exportDir 导出目录或文件路径，为空时写桌面
+     * @param body      响应体，导出结果写进这里
+     */
+    private void exportTo(ExportTable table, String exportDir, Map<String, Object> body) {
+        Path directory = (exportDir == null || exportDir.isBlank())
+                ? Path.of(System.getProperty("user.home"), "Desktop")
+                : Path.of(exportDir);
+        try {
+            Path file = exportManager.write(table, ExportFormat.EXCEL, directory);
+            log.info("导出完成: file={}, rows={}", file, table.rowCount());
+            body.put("exportFile", file.toString());
+            body.put("exportRows", table.rowCount());
+        } catch (RuntimeException e) {
+            log.warn("导出失败: dir={}, {}", directory, e.getMessage());
+            body.put("exportError", e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
     }
 
     /**
