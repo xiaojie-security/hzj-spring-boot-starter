@@ -9,7 +9,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 @Configuration
-public class EcommerceDataConfiguration {
+public class EcommerceAdapterConfiguration {
 
     /**
      * 淘宝适配器；以具体类型注册，调用方既能按 {@link SiteAdapter} 注入，也能拿到
@@ -23,4 +23,5 @@ public class EcommerceDataConfiguration {
     public TaobaoSiteAdapter taobaoSiteAdapter(PlaywrightService playwrightService) {
         return new TaobaoSiteAdapter(playwrightService);
     }
+
 }

@@ -1,1 +1,2 @@
-com.hzj.ecommerce.config.EcommerceDataConfiguration
+com.hzj.ecommerce.config.EcommerceAdapterConfiguration
+com.hzj.ecommerce.config.EcommerceExportConfiguration

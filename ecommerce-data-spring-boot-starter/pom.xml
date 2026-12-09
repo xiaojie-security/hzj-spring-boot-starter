@@ -13,6 +13,7 @@
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <spring.boot.starter.version>3.2.4</spring.boot.starter.version>
+        <easyexcel.version>4.0.3</easyexcel.version>
         <lombok.version>1.18.42</lombok.version>
         <maven.compiler.release>17</maven.compiler.release>
     </properties>
@@ -35,6 +36,13 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
             <version>${spring.boot.starter.version}</version>
+        </dependency>
+
+        <!-- Excel 导出：动态表头 + 二维数据写入，无需为每种商品结构定义注解模型 -->
+        <dependency>
+            <groupId>com.alibaba</groupId>
+            <artifactId>easyexcel</artifactId>
+            <version>${easyexcel.version}</version>
         </dependency>
 
         <!-- Lombok 仅编译期使用 -->
