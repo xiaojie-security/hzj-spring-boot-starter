@@ -7,8 +7,11 @@ import com.microsoft.playwright.Page;
  * 人机校验检测器（策略接口）。
  *
  * <p>一个检测器只负责一种校验形态：图形验证码、滑块、风控 punish 页……实现类彼此独立，
- * 由 {@link ChallengeDetectorManager} 串成链统一执行。新增校验形态时只要实现本接口
- * 并注册为 Bean，调用方无需改动。</p>
+ * 由调用方自己持有并交给 {@link ChallengeGuard} 执行。要同时用多个检测器，按顺序多调用几次
+ * {@code ChallengeGuard.detect(page, detector)}，或把列表交给
+ * {@link ChallengeGuard#await(com.microsoft.playwright.Page, java.util.Collection, double, double)}。</p>
+ *
+ * <p>框架不做容器收集、不做自动注册：加不加、加几个、按什么顺序，全部由调用方决定。</p>
  *
  * <h2>实现约定</h2>
  * <ul>
@@ -30,7 +33,7 @@ public interface ChallengeDetector {
     }
 
     /**
-     * 是否启用。关闭的检测器会被管理器跳过。
+     * 是否启用。关闭的检测器会被 {@link ChallengeGuard} 跳过。
      *
      * @return true 表示参与检测
      */

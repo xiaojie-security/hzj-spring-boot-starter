@@ -1,7 +1,6 @@
 package com.hzj.playwright.detector;
 
 import com.hzj.playwright.core.detector.ChallengeDetector;
-import com.hzj.playwright.core.detector.ChallengeDetectorManager;
 import com.hzj.playwright.core.detector.DetectorChains;
 import com.hzj.playwright.core.detector.entity.ChallengeHit;
 import com.hzj.playwright.core.detector.enums.ChallengeType;
@@ -14,10 +13,9 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.mock;
 
 /**
- * 检测链装配测试：内置检测器受开关控制，外部实现始终保留且同名可覆盖内置。
+ * 检测器列表装配测试：内置检测器受开关控制，外部实现始终保留且同名可覆盖内置。
  */
 class DetectorChainsTest {
 
@@ -42,55 +40,52 @@ class DetectorChainsTest {
 
     @Test
     void shouldInjectBuiltInsByDefault() {
-        ChallengeDetectorManager chain = DetectorChains.build(new DetectorConfig(), null);
+        List<ChallengeDetector> chain = DetectorChains.build(new DetectorConfig(), null);
 
-        assertThat(chain.detectors()).hasSize(2);
-        assertThat(chain.detectors().get(0)).isInstanceOf(HumanVerificationDetector.class);
-        assertThat(chain.detectors().get(1)).isInstanceOf(CaptchaDetector.class);
+        assertThat(chain).hasSize(2);
+        assertThat(chain.get(0)).isInstanceOf(HumanVerificationDetector.class);
+        assertThat(chain.get(1)).isInstanceOf(CaptchaDetector.class);
     }
 
     @Test
     void shouldInjectNothingWhenMasterSwitchOff() {
         DetectorConfig config = DetectorConfig.builder().enabled(false).build();
 
-        ChallengeDetectorManager chain = DetectorChains.build(config, null);
+        List<ChallengeDetector> chain = DetectorChains.build(config, null);
 
-        assertThat(chain.isEmpty()).isTrue();
-        assertThat(chain.detect(mock(Page.class))).isNull();
+        assertThat(chain).isEmpty();
     }
 
     @Test
     void shouldRespectIndividualSwitches() {
-        ChallengeDetectorManager onlyCaptcha = DetectorChains.build(
+        List<ChallengeDetector> onlyCaptcha = DetectorChains.build(
                 DetectorConfig.builder().humanVerification(false).build(), null);
-        ChallengeDetectorManager onlyHuman = DetectorChains.build(
+        List<ChallengeDetector> onlyHuman = DetectorChains.build(
                 DetectorConfig.builder().captcha(false).build(), null);
 
-        assertThat(onlyCaptcha.detectors()).extracting(ChallengeDetector::name)
-                .containsExactly("captcha");
-        assertThat(onlyHuman.detectors()).extracting(ChallengeDetector::name)
-                .containsExactly("human-verification");
+        assertThat(onlyCaptcha).extracting(ChallengeDetector::name).containsExactly("captcha");
+        assertThat(onlyHuman).extracting(ChallengeDetector::name).containsExactly("human-verification");
     }
 
     @Test
     void shouldLetCustomOverrideBuiltInWithSameName() {
         ChallengeDetector siteHuman = named("human-verification", 10);
 
-        ChallengeDetectorManager chain = DetectorChains.build(new DetectorConfig(), List.of(siteHuman));
+        List<ChallengeDetector> chain = DetectorChains.build(new DetectorConfig(), List.of(siteHuman));
 
-        assertThat(chain.detectors()).hasSize(2);
-        assertThat(chain.detectors().get(0)).isSameAs(siteHuman);
-        assertThat(chain.detectors().get(1)).isInstanceOf(CaptchaDetector.class);
+        assertThat(chain).hasSize(2);
+        assertThat(chain.get(0)).isSameAs(siteHuman);
+        assertThat(chain.get(1)).isInstanceOf(CaptchaDetector.class);
     }
 
     @Test
     void shouldKeepCustomDetectorEvenWhenMasterSwitchOff() {
         ChallengeDetector custom = named("company-risk", 5);
 
-        ChallengeDetectorManager chain = DetectorChains.build(
+        List<ChallengeDetector> chain = DetectorChains.build(
                 DetectorConfig.builder().enabled(false).build(), List.of(custom));
 
-        assertThat(chain.detectors()).containsExactly(custom);
+        assertThat(chain).containsExactly(custom);
     }
 
     @Test
@@ -98,9 +93,9 @@ class DetectorChainsTest {
         ChallengeDetector late = named("late", 90);
         ChallengeDetector early = named("early", 1);
 
-        ChallengeDetectorManager chain = DetectorChains.build(new DetectorConfig(), List.of(late, early));
+        List<ChallengeDetector> chain = DetectorChains.build(new DetectorConfig(), List.of(late, early));
 
-        assertThat(chain.detectors()).extracting(ChallengeDetector::name)
+        assertThat(chain).extracting(ChallengeDetector::name)
                 .containsExactly("early", "human-verification", "captcha", "late");
     }
 }

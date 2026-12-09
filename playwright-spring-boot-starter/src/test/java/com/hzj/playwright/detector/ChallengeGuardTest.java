@@ -1,9 +1,11 @@
 package com.hzj.playwright.detector;
 
-import com.hzj.playwright.core.detector.ChallengeDetectorManager;
+import com.hzj.playwright.core.detector.ChallengeDetector;
 import com.hzj.playwright.core.detector.ChallengeGuard;
 import com.hzj.playwright.core.detector.entity.ChallengeHit;
 import com.hzj.playwright.core.detector.enums.ChallengeType;
+import com.hzj.playwright.core.detector.impl.CaptchaDetector;
+import com.hzj.playwright.core.detector.impl.HumanVerificationDetector;
 import com.hzj.playwright.exception.HumanChallengeException;
 import com.microsoft.playwright.ElementHandle;
 import com.microsoft.playwright.Frame;
@@ -25,6 +27,12 @@ import static org.mockito.Mockito.when;
  */
 class ChallengeGuardTest {
 
+    /**
+     * 调用方自己持有的一组检测器，顺序即执行顺序。
+     */
+    private static final List<ChallengeDetector> DETECTORS = List.of(
+            HumanVerificationDetector.defaults(), CaptchaDetector.defaults());
+
     private Page mockRawPage(Locator body) {
         Page raw = mock(Page.class);
         when(raw.url()).thenReturn("https://s.taobao.com/search?q=abc");
@@ -40,7 +48,7 @@ class ChallengeGuardTest {
                 .thenReturn("亲，请拖动下方滑块完成验证", "华为手机 商品列表");
         Page raw = mockRawPage(body);
 
-        assertThatCode(() -> ChallengeGuard.await(raw, ChallengeDetectorManager.defaults(), 2000, 50))
+        assertThatCode(() -> ChallengeGuard.await(raw, DETECTORS, 2000, 50))
                 .doesNotThrowAnyException();
     }
 
@@ -51,7 +59,7 @@ class ChallengeGuardTest {
                 .thenReturn("亲，请拖动下方滑块完成验证");
         Page raw = mockRawPage(body);
 
-        assertThatThrownBy(() -> ChallengeGuard.await(raw, ChallengeDetectorManager.defaults(), 120, 30))
+        assertThatThrownBy(() -> ChallengeGuard.await(raw, DETECTORS, 120, 30))
                 .isInstanceOf(HumanChallengeException.class)
                 .hasMessageContaining("等待人工处理超时");
     }
@@ -62,7 +70,7 @@ class ChallengeGuardTest {
         when(body.innerText(any(Locator.InnerTextOptions.class))).thenReturn("商品列表 共 100 件");
         Page raw = mockRawPage(body);
 
-        assertThatCode(() -> ChallengeGuard.await(raw, ChallengeDetectorManager.defaults(), 2000, 50))
+        assertThatCode(() -> ChallengeGuard.await(raw, DETECTORS, 2000, 50))
                 .doesNotThrowAnyException();
     }
 
@@ -90,7 +98,7 @@ class ChallengeGuardTest {
         when(raw.frames()).thenReturn(List.of(main, hiddenPunish));
         when(raw.evaluate(any(String.class))).thenReturn(List.of());
 
-        assertThatCode(() -> ChallengeGuard.await(raw, ChallengeDetectorManager.defaults(), 2000, 50))
+        assertThatCode(() -> ChallengeGuard.await(raw, DETECTORS, 2000, 50))
                 .doesNotThrowAnyException();
     }
 
@@ -99,7 +107,7 @@ class ChallengeGuardTest {
         Locator body = mock(Locator.class);
         when(body.innerText(any(Locator.InnerTextOptions.class))).thenReturn("请输入验证码");
 
-        ChallengeHit hit = ChallengeGuard.detect(mockRawPage(body), ChallengeDetectorManager.defaults());
+        ChallengeHit hit = ChallengeGuard.detect(mockRawPage(body), CaptchaDetector.defaults());
 
         assertThat(hit).isNotNull();
         assertThat(hit.type()).isEqualTo(ChallengeType.CAPTCHA);
@@ -117,8 +125,9 @@ class ChallengeGuardTest {
         Page raw = mockRawPage(body);
 
         assertThat(ChallengeGuard.detect(raw, null)).isNull();
-        assertThat(ChallengeGuard.detect(null, ChallengeDetectorManager.defaults())).isNull();
-        assertThatCode(() -> ChallengeGuard.await(raw, null, 2000, 50)).doesNotThrowAnyException();
+        assertThat(ChallengeGuard.detect(null, CaptchaDetector.defaults())).isNull();
+        assertThatCode(() -> ChallengeGuard.await(raw, (ChallengeDetector) null, 2000, 50))
+                .doesNotThrowAnyException();
         assertThatCode(() -> ChallengeGuard.assertNone(raw, null)).doesNotThrowAnyException();
     }
 
@@ -128,7 +137,7 @@ class ChallengeGuardTest {
         when(body.innerText(any(Locator.InnerTextOptions.class))).thenReturn("请完成安全验证");
         Page raw = mockRawPage(body);
 
-        assertThatThrownBy(() -> ChallengeGuard.assertNone(raw, ChallengeDetectorManager.defaults()))
+        assertThatThrownBy(() -> ChallengeGuard.assertNone(raw, HumanVerificationDetector.defaults()))
                 .isInstanceOf(HumanChallengeException.class)
                 .hasMessageContaining("human-verification");
     }

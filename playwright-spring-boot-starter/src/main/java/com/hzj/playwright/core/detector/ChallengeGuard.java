@@ -6,6 +6,10 @@ import com.microsoft.playwright.Page;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.List;
+
 /**
  * 人机校验检测的执行入口：把「检测」与「原地等待人工」从页面对象里剥离出来。
  *
@@ -60,7 +64,7 @@ public final class ChallengeGuard {
      * @return 命中结果；未命中或未配置检测器时返回 {@code null}
      */
     public static ChallengeHit detect(Page page, ChallengeDetector detector) {
-        if (page == null || detector == null) {
+        if (page == null || detector == null || !detector.enabled()) {
             return null;
         }
         return detector.detect(page);
@@ -94,7 +98,24 @@ public final class ChallengeGuard {
      * @throws HumanChallengeException 等待超时仍未解除时抛出，携带最后一次命中的原因
      */
     public static void await(Page page, ChallengeDetector detector, double timeoutMillis, double pollMillis) {
-        if (page == null || detector == null) {
+        await(page, detector == null ? List.of() : List.of(detector), timeoutMillis, pollMillis);
+    }
+
+    /**
+     * 原地等待一组成员检测器全部解除；每一轮按给定顺序执行，任一命中就继续等。
+     *
+     * <p>顺序由调用方传入的集合顺序决定，不再有隐式排序，也不依赖任何容器收集。</p>
+     *
+     * @param page          原生页面，为空时直接返回
+     * @param detectors     检测器集合，为空或全部关闭时直接返回
+     * @param timeoutMillis 最长等待时间（毫秒），小于等于 0 时用 120 秒
+     * @param pollMillis    轮询间隔（毫秒），小于等于 0 时用 2 秒
+     * @throws HumanChallengeException 等待超时仍未解除时抛出，携带最后一次命中的原因
+     */
+    public static void await(Page page, Collection<? extends ChallengeDetector> detectors,
+                             double timeoutMillis, double pollMillis) {
+        List<ChallengeDetector> effective = active(detectors);
+        if (page == null || effective.isEmpty()) {
             log.debug("未配置检测器，跳过人工等待");
             return;
         }
@@ -105,7 +126,7 @@ public final class ChallengeGuard {
         long lastLogAt = 0L;
         String lastSignature = null;
 
-        ChallengeHit hit = detector.detect(page);
+        ChallengeHit hit = detectAny(page, effective);
         while (hit != null) {
             long now = System.currentTimeMillis();
             long remaining = deadline - now;
@@ -121,9 +142,45 @@ public final class ChallengeGuard {
                 lastLogAt = now;
             }
             page.waitForTimeout(Math.min(poll, remaining));
-            hit = detector.detect(page);
+            hit = detectAny(page, effective);
         }
         log.info("人机校验已解除（本次等待 {} 秒），继续执行后续步骤",
                 (System.currentTimeMillis() - startedAt) / 1000);
+    }
+
+    /**
+     * 过滤掉空值与已关闭的检测器。
+     *
+     * @param detectors 检测器集合
+     * @return 本次真正参与检测的检测器，顺序与入参一致
+     */
+    private static List<ChallengeDetector> active(Collection<? extends ChallengeDetector> detectors) {
+        if (detectors == null || detectors.isEmpty()) {
+            return List.of();
+        }
+        List<ChallengeDetector> result = new ArrayList<>(detectors.size());
+        for (ChallengeDetector detector : detectors) {
+            if (detector != null && detector.enabled()) {
+                result.add(detector);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 按顺序跑一遍检测器，命中即返回。
+     *
+     * @param page      原生页面
+     * @param detectors 已过滤的检测器
+     * @return 首个命中；全部未命中返回 {@code null}
+     */
+    private static ChallengeHit detectAny(Page page, List<ChallengeDetector> detectors) {
+        for (ChallengeDetector detector : detectors) {
+            ChallengeHit hit = detector.detect(page);
+            if (hit != null) {
+                return hit;
+            }
+        }
+        return null;
     }
 }

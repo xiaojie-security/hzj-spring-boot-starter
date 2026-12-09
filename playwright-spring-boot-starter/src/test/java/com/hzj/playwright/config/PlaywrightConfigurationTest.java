@@ -3,9 +3,6 @@ package com.hzj.playwright.config;
 import com.hzj.playwright.core.client.BrowserManager;
 import com.hzj.playwright.core.client.impl.DefaultBrowserManager;
 import com.hzj.playwright.core.detector.ChallengeDetector;
-import com.hzj.playwright.core.detector.ChallengeDetectorManager;
-import com.hzj.playwright.core.detector.entity.ChallengeHit;
-import com.hzj.playwright.core.detector.enums.ChallengeType;
 import com.hzj.playwright.core.enums.ActionRisk;
 import com.hzj.playwright.core.guard.ActionGuard;
 import com.hzj.playwright.core.guard.DefaultActionGuard;
@@ -13,10 +10,8 @@ import com.hzj.playwright.core.service.PlaywrightService;
 import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
 import com.hzj.playwright.provider.PlaywrightStaticConfigProvider;
-import com.hzj.playwright.provider.entity.DetectorConfig;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
-import com.microsoft.playwright.Page;
 import com.microsoft.playwright.Playwright;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -53,61 +48,13 @@ class PlaywrightConfigurationTest {
     }
 
     /**
-     * 内置检测器默认注入：Spring 构造器装配出「人机校验 + 验证码」链。
+     * 检测器不再由 Starter 装配：容器里不会出现任何自动注册的检测器 Bean，
+     * 检测器列表完全由调用方自己持有。
      */
     @Test
-    void shouldAssembleBuiltInDetectorChain() {
-        contextRunner().run(context -> {
-            ChallengeDetectorManager chain = context.getBean(ChallengeDetectorManager.class);
-            assertThat(chain.detectors()).extracting(ChallengeDetector::name)
-                    .containsExactly("human-verification", "captcha");
-        });
-    }
-
-    /**
-     * 配置关掉检测后，内置检测器一个都不注入，链为空。
-     */
-    @Test
-    void shouldNotInjectBuiltInDetectorsWhenDisabled() {
-        PlaywrightStaticConfig config = PlaywrightStaticConfig.builder()
-                .detector(DetectorConfig.builder().enabled(false).build())
-                .build();
-
-        contextRunner(config).run(context -> {
-            ChallengeDetectorManager chain = context.getBean(ChallengeDetectorManager.class);
-            assertThat(chain.isEmpty()).isTrue();
-            assertThat(chain.detect(mock(Page.class))).isNull();
-        });
-    }
-
-    /**
-     * 外部只需实现接口并注册 Bean 即可扩展；同时验证链不会把自己收进自己（自引用）。
-     */
-    @Test
-    void shouldCollectCustomDetectorBean() {
-        ChallengeDetector custom = new ChallengeDetector() {
-            @Override
-            public String name() {
-                return "company-risk";
-            }
-
-            @Override
-            public int order() {
-                return 5;
-            }
-
-            @Override
-            public ChallengeHit detect(Page page) {
-                return ChallengeHit.of(ChallengeType.HUMAN_VERIFICATION, name(), "always", null);
-            }
-        };
-
-        contextRunner().withBean("companyRiskDetector", ChallengeDetector.class, () -> custom)
-                .run(context -> {
-                    ChallengeDetectorManager chain = context.getBean(ChallengeDetectorManager.class);
-                    assertThat(chain.detectors()).extracting(ChallengeDetector::name)
-                            .containsExactly("company-risk", "human-verification", "captcha");
-                });
+    void shouldNotRegisterAnyDetectorBean() {
+        contextRunner().run(context ->
+                assertThat(context.getBeanNamesForType(ChallengeDetector.class)).isEmpty());
     }
 
     @Test
