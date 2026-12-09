@@ -38,6 +38,20 @@ public interface BrowserManager extends AutoCloseable {
     PlaywrightPage newPage();
 
     /**
+     * 按任务选项新建一个页面封装，调用方必须关闭。
+     *
+     * <p>与 {@link #newPage()} 的区别只有连接选址：任务选项里给了 CDP 端点时，
+     * 页面建在该端点对应的浏览器上。默认实现忽略选项，等价于 {@link #newPage()}，
+     * 这样自行实现的 {@code BrowserManager} 不必被迫跟进新参数。</p>
+     *
+     * @param options 任务选项，可为空
+     * @return 页面封装
+     */
+    default PlaywrightPage newPage(PlaywrightTaskOptions options) {
+        return newPage();
+    }
+
+    /**
      * 在临时页面上执行任务，自动关闭页面与上下文，异常同样保证释放。
      *
      * @param action 页面任务

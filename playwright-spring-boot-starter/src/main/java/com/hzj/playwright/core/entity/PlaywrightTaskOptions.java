@@ -8,31 +8,37 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
 
 /**
- * 任务级执行选项：一次 {@code execute} / {@code run} / {@code open} 的失败处理策略。
+ * 任务级执行选项：一次 {@code execute} / {@code run} / {@code open} 的失败处理策略
+ * 与「这次连哪个浏览器」。
  *
  * <p>与 {@code PlaywrightRuntimeConfig} 的区别：运行时配置描述「浏览器怎么开」
- * （视口、语言、登录态等），每个任务会重新读取；任务选项描述「这次任务失败怎么办」，
- * 只对当前这一次调用生效，因此不同任务可以用完全不同的通知渠道与重试预算。</p>
+ * （视口、语言、登录态等），每个任务会重新读取；任务选项描述「这次任务失败怎么办」
+ * 以及「这次连哪台浏览器」，只对当前这一次调用生效，因此不同任务可以用完全不同的
+ * 通知渠道、重试预算与 CDP 端点。</p>
  *
- * <p>五个参数：</p>
+ * <p>参数分两组：</p>
  * <ul>
- *     <li>{@code notifier} —— 失败时的通知器，可为空；</li>
- *     <li>{@code failureStrategy} —— {@link FailureStrategy#ABORT} 或 {@link FailureStrategy#RETRY_WAIT}；</li>
- *     <li>{@code maxRetries} —— 重试次数（不含首次执行）；0 表示不重试；</li>
- *     <li>{@code retryInterval} —— 两次尝试之间的等待时长（毫秒）；</li>
- *     <li>{@code humanWaitMillis} —— 出现验证码 / 滑块时原地等待人工处理的时长；
- *         大于 0 时走「暂停 → 通知 → 人工处理 → 继续」，与重试互斥。</li>
+ *     <li>失败处理：{@code notifier} / {@code failureStrategy} / {@code maxRetries} /
+ *         {@code retryInterval} / {@code humanWaitMillis}；</li>
+ *     <li>连接选址：{@code cdpEndpoint} / {@code cdpTimeout} / {@code cdpHeaders}。
+ *         填了 {@code cdpEndpoint} 就走 CDP 接管该端点，为空则回落到启动期静态配置；
+ *         <b>连接本身按端点复用，不随任务创建和销毁</b>——同一端点第二次调用直接命中已有连接。</li>
  * </ul>
+ *
+ * <p>{@code humanWaitMillis} —— 出现验证码 / 滑块时原地等待人工处理的时长；
+ * 大于 0 时走「暂停 → 通知 → 人工处理 → 继续」，与重试互斥。</p>
  *
  * <p>重试语义：等待时间到达后才重新执行任务，因此 {@code RETRY_WAIT} 会阻塞当前线程。
  * 生产环境请把任务放到专用线程池，不要把等待中的任务挂在 Web 请求线程上。
  * 同理，{@code humanWaitMillis} 同样会阻塞调用线程，且只在同一个页面上等待。</p>
  */
 @Data
-@Builder
+@Builder(toBuilder = true)
 @NoArgsConstructor
 @AllArgsConstructor
 public class PlaywrightTaskOptions {
@@ -41,6 +47,11 @@ public class PlaywrightTaskOptions {
      * 默认重试等待时长：5 秒。
      */
     public static final long DEFAULT_RETRY_INTERVAL_MILLIS = 5000L;
+
+    /**
+     * 默认 CDP 连接超时：30 秒。
+     */
+    public static final double DEFAULT_CDP_TIMEOUT_MILLIS = 30000;
 
     /**
      * 失败处理策略，默认中断。
@@ -75,6 +86,29 @@ public class PlaywrightTaskOptions {
      */
     @Builder.Default
     private long humanWaitMillis = 0L;
+
+    /**
+     * 本次任务要接管的 CDP 调试地址，例如 {@code http://10.1.2.3:19223}。
+     *
+     * <p>非空即走 CDP 接管，覆盖启动期静态配置里的 {@code cdp.endpoint}；
+     * 为空则回落到静态配置。这个值是<b>任务级</b>的，同一进程可以按请求连接不同客户机。
+     * 连接对象按此地址复用，不会因为任务结束而断开。</p>
+     */
+    private String cdpEndpoint;
+
+    /**
+     * CDP 连接超时（毫秒）；小于等于 0 时使用默认 30 秒。
+     *
+     * <p>跨公网隧道下握手明显慢于本机，超时给太短会误判成「客户没开浏览器」。</p>
+     */
+    @Builder.Default
+    private double cdpTimeout = DEFAULT_CDP_TIMEOUT_MILLIS;
+
+    /**
+     * 连接 CDP 端点时附加的 HTTP 头，用于需要鉴权的远程调试代理；为空表示不附加。
+     */
+    @Builder.Default
+    private Map<String, String> cdpHeaders = new LinkedHashMap<>();
 
     /**
      * 默认选项：中断、不重试、不通知。
@@ -185,6 +219,33 @@ public class PlaywrightTaskOptions {
      */
     public long getHumanWaitMillis() {
         return Math.max(0, humanWaitMillis);
+    }
+
+    /**
+     * 本次任务是否指定了要接管的 CDP 端点。
+     *
+     * @return true 表示走 CDP 接管，且以本次任务给出的地址为准
+     */
+    public boolean hasCdpEndpoint() {
+        return cdpEndpoint != null && !cdpEndpoint.isBlank();
+    }
+
+    /**
+     * 归一化后的 CDP 连接超时，非正数按默认 30 秒处理。
+     *
+     * @return 毫秒数
+     */
+    public double getCdpTimeout() {
+        return cdpTimeout > 0 ? cdpTimeout : DEFAULT_CDP_TIMEOUT_MILLIS;
+    }
+
+    /**
+     * 连接 CDP 端点时附加的请求头，为 null 时返回空集合。
+     *
+     * @return 请求头，不为 null
+     */
+    public Map<String, String> getCdpHeaders() {
+        return cdpHeaders == null ? new LinkedHashMap<>() : cdpHeaders;
     }
 
     /**

@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -110,6 +111,7 @@ class TaskNotifierTest {
         BrowserManager browserManager = mock(BrowserManager.class);
         PlaywrightPage page = mock(PlaywrightPage.class);
         when(browserManager.newPage()).thenReturn(page);
+        when(browserManager.newPage(any())).thenReturn(page);
         when(page.url()).thenReturn("https://shop.example.com/list?token=secret#frag");
         doThrow(new IllegalStateException("导航失败")).when(page).open(anyString());
         DefaultPlaywrightService service = new DefaultPlaywrightService(browserManager);

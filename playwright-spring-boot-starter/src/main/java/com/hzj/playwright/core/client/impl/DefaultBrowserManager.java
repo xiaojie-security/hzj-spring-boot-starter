@@ -1,5 +1,8 @@
 package com.hzj.playwright.core.client.impl;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.RemovalCause;
 import com.hzj.playwright.core.client.AbstractBrowserManager;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.guard.ActionGuard;
@@ -18,7 +21,9 @@ import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Playwright;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -26,18 +31,50 @@ import java.util.function.Function;
 /**
  * 默认浏览器管理器。
  *
- * <p>静态配置在构造时读取一次；运行时配置在每次 {@link #newPage()} 时读取，
- * 因此不同任务可以使用不同配置。Playwright 实例由外部注入并统一管理关闭。</p>
+ * <p>静态配置在构造时读取一次；运行时配置在每次创建页面时读取，因此不同任务可以
+ * 使用不同视口、语言与登录态。Playwright 实例由外部注入并统一管理关闭。</p>
+ *
+ * <p><b>连接按端点复用</b>：{@link PlaywrightTaskOptions#getCdpEndpoint()} 给出了端点时，
+ * 该端点对应一条独立的 {@link Browser} 连接并缓存复用，任务结束只关页面、不断连接。
+ * 这样同一进程可以按请求接管不同客户机，第二个请求不必再付一次 CDP 握手成本。</p>
+ *
+ * <p><b>空闲回收</b>：端点超过 30 分钟未被使用会被回收。回收只断开 WebSocket，
+ * 不会关闭被接管的浏览器（实测进程与标签页均保留），客户下次调用重新握手一次即可。</p>
  */
 public class DefaultBrowserManager extends AbstractBrowserManager {
+
+    /**
+     * 自行启动模式使用的连接键，与任何 CDP 端点都不冲突。
+     */
+    private static final String LAUNCH_KEY = "";
+
+    /**
+     * 端点空闲回收阈值：30 分钟。
+     */
+    private static final long IDLE_TIMEOUT_MILLIS = 30 * 60 * 1000L;
 
     private final Playwright playwright;
     private final PlaywrightStaticConfig staticConfig;
     private final PlaywrightRuntimeConfigProvider runtimeConfigProvider;
     private final ActionGuard actionGuard;
 
-    private volatile Browser browser;
-    private final Object launchLock = new Object();
+    /**
+     * 端点（归一化后）到浏览器连接的缓存；自行启动模式共用 {@link #LAUNCH_KEY}。
+     *
+     * <p>{@code expireAfterAccess} 承担空闲回收：超过阈值未被再次使用即淘汰，
+     * 淘汰时由 {@code removalListener} 断开连接。{@code get(key, mapping)} 的原子性
+     * 保证同一端点并发进入也只握手一次，不需要额外的锁表。</p>
+     *
+     * <p>{@code executor(Runnable::run)} 让回收在调用线程同步执行，
+     * 避免「连接已关闭但调用方仍拿到它」的竞态窗口。</p>
+     */
+    private final Cache<String, Browser> browsers = Caffeine.<String, Browser>newBuilder()
+            .expireAfterAccess(IDLE_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+            .executor(Runnable::run)
+            .removalListener((String key, Browser browser, RemovalCause cause) ->
+                    disconnect(key, browser))
+            .build();
+
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     /**
@@ -76,30 +113,58 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
 
     @Override
     public Browser getBrowser() {
-        Browser current = browser;
-        if (current != null && current.isConnected()) {
-            return current;
-        }
-        synchronized (launchLock) {
-            current = browser;
-            if (current == null || !current.isConnected()) {
-                if (closed.get()) {
-                    throw new IllegalStateException("BrowserManager 已关闭，无法再次启动浏览器");
-                }
-                current = isCdpMode() ? connect(playwright, staticConfig) : launch(playwright, staticConfig);
-                browser = current;
-                log.info("getBrowser 浏览器就绪，模式: {}, 内核: {}",
-                        isCdpMode() ? "CDP 接管" : "自行启动", staticConfig.resolveLaunch().getBrowserType());
-            }
-            return current;
-        }
+        return getBrowser(null);
     }
 
     /**
-     * 是否 CDP 接管模式，由启动期静态配置决定。
+     * 取得本次任务要用的浏览器连接。
+     *
+     * <p>端点来自任务选项时按端点独立连接并复用；端点为空时回落到启动期静态配置。
+     * 已断开的连接会被丢弃并重新建立，因此客户机重启或换网络后无需人工干预。</p>
+     *
+     * @param options 任务选项，可为空（等价于使用静态配置）
+     * @return 可用连接
      */
-    private boolean isCdpMode() {
-        return AbstractBrowserManager.isCdpMode(staticConfig);
+    public Browser getBrowser(PlaywrightTaskOptions options) {
+        ensureOpen();
+        String key = keyOf(options == null ? null : options.getCdpEndpoint());
+
+        Browser cached = browsers.getIfPresent(key);
+        if (isUsable(cached)) {
+            return cached;
+        }
+        if (cached != null) {
+            // 客户机重启或换网络后连接已失效，淘汰这条再重建
+            browsers.invalidate(key);
+            log.warn("getBrowser 端点连接已断开，重新建立: {}", describe(key));
+        }
+        return browsers.get(key, ignored -> {
+            log.info("getBrowser 建立连接，端点: {}, 模式: {}",
+                    describe(key), isCdp(key) ? "CDP 接管" : "自行启动");
+            return open(options, key);
+        });
+    }
+
+    /**
+     * 建立一条新连接：有端点走 CDP 接管，否则按静态配置自行启动。
+     */
+    private Browser open(PlaywrightTaskOptions options, String key) {
+        if (!LAUNCH_KEY.equals(key)) {
+            String endpoint = options == null ? null : options.getCdpEndpoint();
+            return connect(playwright, endpoint,
+                    options == null ? 0 : options.getCdpTimeout(),
+                    options == null ? null : options.getCdpHeaders());
+        }
+        return AbstractBrowserManager.isCdpMode(staticConfig) ?
+                connect(playwright, staticConfig) :
+                launch(playwright, staticConfig);
+    }
+
+    /**
+     * 该连接键是否走 CDP 接管：非默认键即任务给出的端点。
+     */
+    private boolean isCdp(String key) {
+        return !LAUNCH_KEY.equals(key) || AbstractBrowserManager.isCdpMode(staticConfig);
     }
 
     /**
@@ -108,16 +173,16 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
      * <p>CDP 模式下必须复用被接管浏览器的现有上下文（通常是默认上下文），
      * 否则新建的隔离上下文拿不到用户手工登录的 cookie 与验证票据。</p>
      */
-    private BrowserContext resolveContext(PlaywrightRuntimeConfig runtimeConfig) {
-        Browser current = getBrowser();
-        if (!isCdpMode()) {
+    private BrowserContext resolveContext(PlaywrightTaskOptions options, PlaywrightRuntimeConfig runtimeConfig) {
+        Browser current = getBrowser(options);
+        if (!isCdp(keyOf(options == null ? null : options.getCdpEndpoint()))) {
             return current.newContext(buildContextOptions(runtimeConfig));
         }
         List<BrowserContext> contexts = current.contexts();
-        if (contexts == null || contexts.isEmpty()) {
+        if (contexts.isEmpty()) {
             throw new PlaywrightStarterException("CDP 连接没有可用上下文，请确认浏览器已打开至少一个标签页");
         }
-        if (runtimeConfig != null && AbstractBrowserManager.hasText(runtimeConfig.getStorageStatePath())) {
+        if (runtimeConfig != null && hasText(runtimeConfig.getStorageStatePath())) {
             log.warn("CDP 模式忽略 storageStatePath，登录态来自被接管的浏览器本身");
         }
         return contexts.get(0);
@@ -125,13 +190,32 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
 
     @Override
     public BrowserContext newContext() {
-        PlaywrightRuntimeConfig runtimeConfig = runtimeConfigProvider.getConfig();
-        return resolveContext(runtimeConfig);
+        return resolveContext(null, runtimeConfigProvider.getConfig());
+    }
+
+    /**
+     * 新建上下文，按本次任务的端点选址。
+     *
+     * @param options 任务选项，可为空
+     * @return 上下文
+     */
+    public BrowserContext newContext(PlaywrightTaskOptions options) {
+        return resolveContext(options, runtimeConfigProvider.getConfig());
     }
 
     @Override
     public PlaywrightPage newPage() {
-        return createPage(runtimeConfigProvider.getConfig());
+        return createPage(null, runtimeConfigProvider.getConfig());
+    }
+
+    /**
+     * 新建页面，按本次任务的端点选址；调用方负责关闭。
+     *
+     * @param options 任务选项，可为空
+     * @return 页面封装
+     */
+    public PlaywrightPage newPage(PlaywrightTaskOptions options) {
+        return createPage(options, runtimeConfigProvider.getConfig());
     }
 
     @Override
@@ -149,7 +233,7 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
         Objects.requireNonNull(action, "页面任务不能为空");
         return TaskRetrySupport.run("execute", options, context -> {
             PlaywrightRuntimeConfig runtimeConfig = runtimeConfigProvider.getConfig();
-            try (PlaywrightPage page = createPage(runtimeConfig)) {
+            try (PlaywrightPage page = createPage(options, runtimeConfig)) {
                 context.bindPage(page);
                 return action.apply(page);
             }
@@ -171,7 +255,7 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
         Objects.requireNonNull(action, "页面任务不能为空");
         TaskRetrySupport.run("run", options, context -> {
             PlaywrightRuntimeConfig runtimeConfig = runtimeConfigProvider.getConfig();
-            try (PlaywrightPage page = createPage(runtimeConfig)) {
+            try (PlaywrightPage page = createPage(options, runtimeConfig)) {
                 context.bindPage(page);
                 action.accept(page);
                 return null;
@@ -182,12 +266,12 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
     /**
      * 创建页面；失败时关闭已创建的上下文，异常交给 {@link TaskRetrySupport} 统一处理。
      */
-    private PlaywrightPage createPage(PlaywrightRuntimeConfig runtimeConfig) {
+    private PlaywrightPage createPage(PlaywrightTaskOptions options, PlaywrightRuntimeConfig runtimeConfig) {
         BrowserContext context = null;
         // CDP 模式下上下文属于用户的浏览器，任务结束时只能关页面，不能关上下文
-        boolean ownContext = !isCdpMode();
+        boolean ownContext = !isCdp(keyOf(options == null ? null : options.getCdpEndpoint()));
         try {
-            context = resolveContext(runtimeConfig);
+            context = resolveContext(options, runtimeConfig);
             return new PlaywrightPage(context, context.newPage(), runtimeConfig,
                     staticConfig.resolveTimeout(), actionGuard, ownContext);
         } catch (RuntimeException e) {
@@ -204,8 +288,16 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
 
     @Override
     public boolean isLaunched() {
-        Browser current = browser;
-        return current != null && current.isConnected();
+        return browsers.asMap().values().stream().anyMatch(DefaultBrowserManager::isUsable);
+    }
+
+    /**
+     * 当前缓存的连接数量（自行启动模式约占一个名额）。
+     *
+     * @return 连接数
+     */
+    public int sessionCount() {
+        return (int) browsers.estimatedSize();
     }
 
     @Override
@@ -213,19 +305,54 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        synchronized (launchLock) {
-            Browser current = browser;
-            browser = null;
-            if (current != null && current.isConnected()) {
-                try {
-                    current.close();
-                    log.info("close {}", isCdpMode()
-                            ? "已断开 CDP 连接，用户浏览器保持运行"
-                            : "浏览器已关闭");
-                } catch (RuntimeException e) {
-                    log.warn("close 关闭浏览器时发生异常", e);
-                }
-            }
+        browsers.invalidateAll();
+        browsers.cleanUp();
+    }
+
+    /**
+     * 断开一条连接。CDP 接管下只断 WebSocket，被接管的浏览器与其标签页保持不变。
+     *
+     * <p>淘汰、显式失效、整体关闭都会走到这里；已经断开的连接直接跳过，
+     * 因此同一对象不会被重复关闭。</p>
+     */
+    private void disconnect(String key, Browser browser) {
+        if (!isUsable(browser)) {
+            return;
         }
+        try {
+            browser.close();
+            log.info("disconnect 已断开连接: {}, {}", describe(key),
+                    isCdp(key) ? "用户浏览器保持运行" : "浏览器已关闭");
+        } catch (RuntimeException e) {
+            log.warn("disconnect 关闭连接时发生异常: {}", describe(key), e);
+        }
+    }
+
+    private void ensureOpen() {
+        if (closed.get()) {
+            throw new IllegalStateException("BrowserManager 已关闭，无法再次启动浏览器");
+        }
+    }
+
+    private static boolean isUsable(Browser browser) {
+        return browser != null && browser.isConnected();
+    }
+
+    /**
+     * 端点归一化：去空白、去尾部斜杠、统一小写，避免同一端点因写法不同被当成两个连接。
+     */
+    private static String keyOf(String endpoint) {
+        if (endpoint == null || endpoint.isBlank()) {
+            return LAUNCH_KEY;
+        }
+        String value = endpoint.trim();
+        while (value.endsWith("/")) {
+            value = value.substring(0, value.length() - 1);
+        }
+        return value.toLowerCase(Locale.ROOT);
+    }
+
+    private static String describe(String key) {
+        return LAUNCH_KEY.equals(key) ? "静态配置" : key;
     }
 }

@@ -1,5 +1,6 @@
 package com.hzj.playwright.core.client;
 
+import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.hzj.playwright.provider.entity.BrowserLaunchMode;
 import com.hzj.playwright.provider.entity.CdpConfig;
@@ -17,6 +18,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -165,6 +167,20 @@ public abstract class AbstractBrowserManager implements BrowserManager {
     }
 
     /**
+     * 是否走 CDP 接管，任务级端点优先于静态配置。
+     *
+     * <p>只要本次任务给了 {@code cdpEndpoint}，即使静态配置是 LAUNCH 也按接管处理——
+     * 这正是「同一进程按请求连接不同客户机」的实现基础。</p>
+     *
+     * @param config           启动期静态配置，可为空
+     * @param overrideEndpoint 本次任务给出的端点，可为空
+     * @return true 表示本次任务走 CDP 接管
+     */
+    public static boolean isCdpMode(PlaywrightStaticConfig config, String overrideEndpoint) {
+        return hasText(overrideEndpoint) || isCdpMode(config);
+    }
+
+    /**
      * 校验静态配置与所选启动模式是否匹配，不匹配时快速失败。
      *
      * @param config 启动期静态配置
@@ -210,14 +226,37 @@ public abstract class AbstractBrowserManager implements BrowserManager {
             throw new PlaywrightStarterException("启动模式不是 CDP，不能调用 connect()；请设置 launchMode=CDP");
         }
         CdpConfig cdp = source.resolveCdp();
-        String endpoint = cdp.getEndpoint().trim();
-        BrowserType.ConnectOverCDPOptions options = new BrowserType.ConnectOverCDPOptions()
-                .setTimeout(cdp.getTimeout());
-        if (cdp.getHeaders() != null && !cdp.getHeaders().isEmpty()) {
-            options.setHeaders(cdp.getHeaders());
+        return connect(playwright, cdp.getEndpoint(), cdp.getTimeout(), cdp.getHeaders());
+    }
+
+    /**
+     * 通过 CDP 接管指定端点。
+     *
+     * <p>与 {@link #connect(Playwright, PlaywrightStaticConfig)} 的区别：端点、超时、
+     * 附加请求头由调用方直接给出，因此不校验静态配置的 {@code launchMode}
+     * 与 {@code cdp.endpoint} —— 调用方已经明确知道这次要连哪台浏览器。</p>
+     *
+     * @param playwright Playwright 实例
+     * @param endpoint   调试地址，例如 {@code http://10.1.2.3:19223}
+     * @param timeout    连接超时（毫秒），非正数按 30 秒处理
+     * @param headers    附加 HTTP 头，可为空
+     * @return 已连接的 Browser
+     */
+    protected static Browser connect(Playwright playwright, String endpoint, double timeout,
+                                     Map<String, String> headers) {
+        Objects.requireNonNull(playwright, "Playwright 实例不能为空");
+        if (!hasText(endpoint)) {
+            throw new PlaywrightStarterException("CDP 端点不能为空");
         }
-        log.info("connect 通过 CDP 接管浏览器: {}", endpoint);
-        return playwright.chromium().connectOverCDP(endpoint, options);
+        String target = endpoint.trim();
+        double effectiveTimeout = timeout > 0 ? timeout : PlaywrightTaskOptions.DEFAULT_CDP_TIMEOUT_MILLIS;
+        BrowserType.ConnectOverCDPOptions options = new BrowserType.ConnectOverCDPOptions()
+                .setTimeout(effectiveTimeout);
+        if (headers != null && !headers.isEmpty()) {
+            options.setHeaders(headers);
+        }
+        log.info("connect 通过 CDP 接管浏览器: {}", target);
+        return playwright.chromium().connectOverCDP(target, options);
     }
 
     /**
