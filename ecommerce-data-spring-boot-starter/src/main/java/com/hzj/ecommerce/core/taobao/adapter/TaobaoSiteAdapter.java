@@ -1,14 +1,18 @@
 package com.hzj.ecommerce.core.taobao.adapter;
 
 import com.hzj.ecommerce.adapter.AbstractSiteAdapter;
-import com.hzj.ecommerce.core.taobao.config.TaobaoSelectors;
+import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
 import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
 import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
-import com.hzj.playwright.core.guard.CaptchaDetector;
+import com.hzj.playwright.core.detector.ChallengeDetector;
+import com.hzj.playwright.core.detector.ChallengeDetectorManager;
+import com.hzj.playwright.core.detector.entity.ChallengeHit;
+import com.hzj.playwright.core.detector.impl.CaptchaDetector;
+import com.hzj.playwright.core.detector.impl.HumanVerificationDetector;
 import com.hzj.playwright.core.notifier.TaskNotifierSupport;
 import com.hzj.playwright.core.page.PlaywrightPage;
 import com.hzj.playwright.core.service.PlaywrightService;
@@ -115,10 +119,10 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     private static final Pattern HREF_PATTERN = Pattern.compile("href=\"([^\"]+)\"");
 
     private final TaobaoSelectors selectors;
-    private final CaptchaDetector captchaDetector;
+    private final ChallengeDetector challengeDetector;
 
     /**
-     * 使用默认选择器与默认验证码检测器。
+     * 使用默认选择器与默认检测器链。
      *
      * @param playwrightService 通用采集服务
      */
@@ -127,18 +131,18 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     }
 
     /**
-     * 自定义选择器与验证码检测器。
+     * 自定义选择器与检测器链。
      *
      * @param playwrightService 通用采集服务
      * @param selectors         站点选择器，为空时用 {@link TaobaoSelectors#defaults()}
-     * @param captchaDetector   验证码检测器，为空时按选择器里的特征构建
+     * @param challengeDetector 检测器或检测器链，为空时按选择器里的特征构建
      */
     public TaobaoSiteAdapter(PlaywrightService playwrightService,
                              TaobaoSelectors selectors,
-                             CaptchaDetector captchaDetector) {
+                             ChallengeDetector challengeDetector) {
         super(playwrightService);
         this.selectors = selectors == null ? TaobaoSelectors.defaults() : selectors;
-        this.captchaDetector = captchaDetector == null ? buildDetector(this.selectors) : captchaDetector;
+        this.challengeDetector = challengeDetector == null ? buildDetector(this.selectors) : challengeDetector;
     }
 
     @Override
@@ -493,7 +497,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     // ------------------------------------------------------------------
 
     /**
-     * 人机校验前置断言：先判登录失效，再判验证码。
+     * 人机校验前置断言：先判登录失效，再跑检测器链。
      *
      * @param page 页面
      */
@@ -514,9 +518,9 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                     "淘宝登录态失效或未登录，请人工完成登录并更新 storageState，当前地址: "
                             + safeUrl(url));
         }
-        String reason = page.detectCaptcha(captchaDetector);
-        if (reason != null) {
-            handleHumanChallenge(page, reason, taskOptions);
+        ChallengeHit hit = page.detectChallenge(challengeDetector);
+        if (hit != null) {
+            handleHumanChallenge(page, hit, taskOptions);
         }
     }
 
@@ -527,35 +531,35 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * 紧接着的采集可以继续；若改成关闭再重试，新上下文会重新弹一次滑块。</p>
      *
      * @param page    页面
-     * @param reason  命中原因
+     * @param hit     命中的检测结果
      * @param options 任务选项，可为空
      */
-    protected void handleHumanChallenge(PlaywrightPage page, String reason,
+    protected void handleHumanChallenge(PlaywrightPage page, ChallengeHit hit,
                                         PlaywrightTaskOptions options) {
         if (options == null || !options.canWaitHuman()) {
-            throw new HumanChallengeException(reason);
+            throw new HumanChallengeException(hit.describe());
         }
         long waitMillis = options.getHumanWaitMillis();
-        log.warn("淘宝命中人机校验（{}），已暂停，通知人工处理，最长等待 {} 秒: {}",
-                reason, waitMillis / 1000, safeUrl(page.url()));
-        notifyHumanNeeded(page, reason, waitMillis, options);
+        log.warn("淘宝命中{}（{}），已暂停，通知人工处理，最长等待 {} 秒: {}",
+                hit.type().label(), hit.describe(), waitMillis / 1000, safeUrl(page.url()));
+        notifyHumanNeeded(page, hit, waitMillis, options);
         try {
-            page.waitForHuman(captchaDetector, waitMillis, HUMAN_POLL_MILLIS);
+            page.waitForHuman(challengeDetector, waitMillis, HUMAN_POLL_MILLIS);
         } catch (HumanChallengeException e) {
             notifyHumanTimeout(page, e, waitMillis, options);
             throw e;
         }
-        log.info("淘宝人机校验已由人工解除，继续采集: {}", safeUrl(page.url()));
+        log.info("淘宝{}已由人工解除，继续采集: {}", hit.type().label(), safeUrl(page.url()));
     }
 
     /**
-     * 通知「需要人工处理验证码」；通知失败不影响主流程。
+     * 通知「需要人工处理验证」；通知失败不影响主流程。
      */
-    private void notifyHumanNeeded(PlaywrightPage page, String reason, long waitMillis,
+    private void notifyHumanNeeded(PlaywrightPage page, ChallengeHit hit, long waitMillis,
                                    PlaywrightTaskOptions options) {
         TaskNotifierSupport.notifyQuietly(options.getNotifier(), "captcha",
-                new HumanChallengeException("淘宝需要人工完成验证（" + reason + "），请在浏览器窗口中拖动滑块，"
-                        + "最长等待 " + (waitMillis / 1000) + " 秒"),
+                new HumanChallengeException("淘宝需要人工完成" + hit.type().label() + "（" + hit.describe()
+                        + "），请在浏览器窗口中完成验证，最长等待 " + (waitMillis / 1000) + " 秒"),
                 page.url());
     }
 
@@ -611,9 +615,9 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
         if (waitItemsOnce(page)) {
             return page.extract(selectors.getItemSelector());
         }
-        String reason = page.detectCaptcha(captchaDetector);
-        if (reason != null) {
-            handleHumanChallenge(page, reason, options);
+        ChallengeHit hit = page.detectChallenge(challengeDetector);
+        if (hit != null) {
+            handleHumanChallenge(page, hit, options);
             // 人工解决后淘宝会重定向到原本要打开的搜索页，重新等一次列表
             waitItemsOnce(page);
             return page.extract(selectors.getItemSelector());
@@ -914,10 +918,18 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 按淘宝的验证码特征构建检测器；关键词沿用 starter 默认值。
      */
-    private static CaptchaDetector buildDetector(TaobaoSelectors selectors) {
-        return CaptchaDetector.builder()
-                .selectors(selectors.getCaptchaSelectors())
-                .urlPatterns(selectors.getCaptchaUrlPatterns())
-                .build();
+    /**
+     * 按淘宝选择器里的校验特征组装检测器链：人机校验带站点特征，验证码用通用默认值。
+     *
+     * <p>顺序由检测器自身的 {@code order()} 决定：人机校验优先（淘宝绝大多数拦截是滑块 /
+     * punish 页），验证码作为兜底，避免图形验证码页漏判成「选择器失效」。</p>
+     */
+    private static ChallengeDetector buildDetector(TaobaoSelectors selectors) {
+        return ChallengeDetectorManager.of(
+                HumanVerificationDetector.builder()
+                        .selectors(selectors.getCaptchaSelectors())
+                        .urlPatterns(selectors.getCaptchaUrlPatterns())
+                        .build(),
+                CaptchaDetector.defaults());
     }
 }

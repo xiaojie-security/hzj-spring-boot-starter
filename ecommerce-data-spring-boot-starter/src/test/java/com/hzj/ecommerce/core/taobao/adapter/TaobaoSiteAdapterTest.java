@@ -1,7 +1,9 @@
 package com.hzj.ecommerce.core.taobao.adapter;
 
-import com.hzj.ecommerce.core.taobao.config.TaobaoSelectors;
+import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
 import com.hzj.ecommerce.domain.entity.ProductItem;
+import com.hzj.playwright.core.detector.entity.ChallengeHit;
+import com.hzj.playwright.core.detector.enums.ChallengeType;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.page.PlaywrightPage;
@@ -251,7 +253,8 @@ class TaobaoSiteAdapterTest {
     void shouldRaiseHumanChallengeWhenCaptchaDetected() {
         PlaywrightPage page = mock(PlaywrightPage.class);
         when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
-        when(page.detectCaptcha(any())).thenReturn("iframe-src:_____tmd_____");
+        when(page.detectChallenge(any())).thenReturn(ChallengeHit.of(
+                ChallengeType.HUMAN_VERIFICATION, "human-verification", "iframe-src:_____tmd_____", null));
 
         assertThatThrownBy(() -> adapter().parseCurrentPage(page, 1))
                 .isInstanceOf(HumanChallengeException.class)
@@ -262,7 +265,8 @@ class TaobaoSiteAdapterTest {
     void shouldWaitForHumanThenCollect() {
         PlaywrightPage page = mock(PlaywrightPage.class);
         when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
-        when(page.detectCaptcha(any())).thenReturn("iframe-src:_____tmd_____");
+        when(page.detectChallenge(any())).thenReturn(ChallengeHit.of(
+                ChallengeType.HUMAN_VERIFICATION, "human-verification", "iframe-src:_____tmd_____", null));
         when(page.waitForHuman(any(), anyDouble(), anyDouble())).thenReturn(page);
         when(page.waitForSelector(anyString(), anyDouble())).thenReturn(page);
         when(page.extract(selectors.getItemSelector())).thenReturn(List.of(
@@ -293,7 +297,8 @@ class TaobaoSiteAdapterTest {
         PlaywrightPage page = mock(PlaywrightPage.class);
         when(page.url()).thenReturn("https://item.taobao.com/item.htm?id=123");
         when(page.title()).thenReturn("测试商品");
-        when(page.detectCaptcha(any())).thenReturn("selector:#nc_1_wrapper");
+        when(page.detectChallenge(any())).thenReturn(ChallengeHit.of(
+                ChallengeType.HUMAN_VERIFICATION, "human-verification", "selector:#nc_1_wrapper", null));
         when(page.waitForHuman(any(), anyDouble(), anyDouble())).thenReturn(page);
         when(page.extract(anyString())).thenReturn(List.of());
         when(service.execute(any(PlaywrightTaskOptions.class), any())).thenAnswer(invocation -> {
@@ -316,7 +321,7 @@ class TaobaoSiteAdapterTest {
         PlaywrightPage page = mock(PlaywrightPage.class);
         when(page.url()).thenReturn("https://detail.tmall.com/item.htm?id=1080830820725");
         when(page.title()).thenReturn("页面标题兜底");
-        when(page.detectCaptcha(any())).thenReturn(null);
+        when(page.detectChallenge(any())).thenReturn(null);
 
         // 按选择器返回新版详情页节点：标题走 title 属性，价格/店铺走 innerText，主图走 src
         when(page.extract(anyString())).thenAnswer(invocation -> {

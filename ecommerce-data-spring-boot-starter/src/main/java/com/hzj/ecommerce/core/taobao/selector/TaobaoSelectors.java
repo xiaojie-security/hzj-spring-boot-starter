@@ -1,4 +1,4 @@
-package com.hzj.ecommerce.core.taobao.config;
+package com.hzj.ecommerce.core.taobao.selector;
 
 import lombok.Data;
 
@@ -115,7 +115,7 @@ public class TaobaoSelectors {
      * <p>淘宝有两代风控弹层：老的 nc 滑块（{@code #nc_1_wrapper} / {@code .nc-container}）与
      * 新的 baxia 弹窗（{@code #baxia-dialog}）。两者都可能以 iframe 形式出现，
      * 因此这里同时保留 iframe 选择器；跨 frame 的文案判定由
-     * {@code CaptchaDetector} 负责。</p>
+     * {@code HumanVerificationDetector} 负责。</p>
      */
     private List<String> captchaSelectors = new ArrayList<>(List.of(
             "#baxia-dialog",
