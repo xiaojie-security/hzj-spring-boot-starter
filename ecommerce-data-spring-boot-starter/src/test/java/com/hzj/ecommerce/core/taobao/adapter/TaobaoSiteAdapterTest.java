@@ -3,7 +3,7 @@ package com.hzj.ecommerce.core.taobao.adapter;
 import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
 import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.playwright.core.detector.challenge.ChallengeDetector;
-import com.hzj.playwright.core.detector.challenge.ChallengeHit;
+import com.hzj.playwright.core.detector.challenge.entity.ChallengeHit;
 import com.hzj.playwright.core.detector.challenge.enums.ChallengeType;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
@@ -22,13 +22,8 @@ import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyDouble;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.atLeast;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 /**
  * 淘宝适配器的映射、地址拼装与空页判定测试。

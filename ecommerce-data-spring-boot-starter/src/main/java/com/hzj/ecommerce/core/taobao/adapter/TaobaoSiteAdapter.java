@@ -7,8 +7,6 @@ import com.hzj.ecommerce.domain.entity.ProductItem;
 import com.hzj.playwright.core.detector.challenge.ChallengeDetector;
 import com.hzj.playwright.core.detector.challenge.ChallengeGuard;
 import com.hzj.playwright.core.detector.challenge.entity.ChallengeHit;
-import com.hzj.playwright.core.detector.challenge.impl.CaptchaDetector;
-import com.hzj.playwright.core.detector.challenge.impl.HumanVerificationDetector;
 import com.hzj.playwright.core.entity.ExtractedElement;
 import com.hzj.playwright.core.entity.PaginationResult;
 import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
@@ -141,9 +139,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                              List<ChallengeDetector> challengeDetectors) {
         super(playwrightService);
         this.selectors = selectors == null ? TaobaoSelectors.defaults() : selectors;
-        this.challengeDetectors = challengeDetectors == null
-                ? buildDetectors(this.selectors)
-                : List.copyOf(challengeDetectors);
+        this.challengeDetectors = challengeDetectors;
     }
 
     @Override
@@ -935,22 +931,5 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
         return index < 0 ? url : url.substring(0, index);
     }
 
-    /**
-     * 按淘宝选择器里的校验特征组装检测器列表。
-     *
-     * <p>站点自己提供人机校验与验证码两个实现，顺序即 {@code order()}：人机校验（10）优先，
-     * 淘宝绝大多数拦截是滑块 / punish 页；验证码（20）作为兜底，避免图形验证码页漏判成
-     * 「选择器失效」。这里只是普通的 {@code List}，没有装配器、没有开关，执行由
-     * {@link #detectChallenge} 与 {@link ChallengeGuard#await} 直接遍历。</p>
-     */
-    private static List<ChallengeDetector> buildDetectors(TaobaoSelectors selectors) {
-        ChallengeDetector siteHumanVerification = HumanVerificationDetector.builder()
-                .selectors(selectors.getHumanVerificationSelectors())
-                .urlPatterns(selectors.getCaptchaUrlPatterns())
-                .build();
-        ChallengeDetector siteCaptcha = CaptchaDetector.builder()
-                .selectors(selectors.getCaptchaSelectors())
-                .build();
-        return List.of(siteHumanVerification, siteCaptcha);
-    }
+
 }

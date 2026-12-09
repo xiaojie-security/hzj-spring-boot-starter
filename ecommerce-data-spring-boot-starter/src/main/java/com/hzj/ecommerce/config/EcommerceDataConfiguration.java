@@ -2,9 +2,15 @@ package com.hzj.ecommerce.config;
 
 import com.hzj.ecommerce.adapter.SiteAdapter;
 import com.hzj.ecommerce.core.taobao.adapter.TaobaoSiteAdapter;
+import com.hzj.ecommerce.core.taobao.selector.TaobaoSelectors;
+import com.hzj.playwright.core.detector.challenge.ChallengeDetector;
+import com.hzj.playwright.core.detector.challenge.impl.CaptchaDetector;
+import com.hzj.playwright.core.detector.challenge.impl.HumanVerificationDetector;
 import com.hzj.playwright.core.service.PlaywrightService;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.util.List;
 
 @Configuration
 public class EcommerceDataConfiguration {
@@ -19,6 +25,18 @@ public class EcommerceDataConfiguration {
      */
     @Bean
     public TaobaoSiteAdapter taobaoSiteAdapter(PlaywrightService playwrightService) {
-        return new TaobaoSiteAdapter(playwrightService);
+        TaobaoSelectors selectors = TaobaoSelectors.defaults();
+        return new TaobaoSiteAdapter(playwrightService, selectors, buildDetectors(selectors));
+    }
+
+    private static List<ChallengeDetector> buildDetectors(TaobaoSelectors selectors) {
+        ChallengeDetector siteHumanVerification = HumanVerificationDetector.builder()
+                .selectors(selectors.getHumanVerificationSelectors())
+                .urlPatterns(selectors.getCaptchaUrlPatterns())
+                .build();
+        ChallengeDetector siteCaptcha = CaptchaDetector.builder()
+                .selectors(selectors.getCaptchaSelectors())
+                .build();
+        return List.of(siteHumanVerification, siteCaptcha);
     }
 }
