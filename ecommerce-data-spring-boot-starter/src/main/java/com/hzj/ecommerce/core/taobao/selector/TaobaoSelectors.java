@@ -22,13 +22,47 @@ public class TaobaoSelectors {
     /**
      * 搜索地址模板。占位符：{@code {keyword}} 已 URL 编码的关键词，
      * {@code {offset}} 偏移量（= (页码 - 1) × pageSize），{@code {page}} 页码。
+     *
+     * <p><b>为什么默认带 {@code page} 而不是 {@code s}</b>：新版搜索页是老式
+     * {@code s=44} 迁移过来的地址，带 {@code s} 会被前端忽略并重置回第 1 页；
+     * 而 {@code page=2} 至少是前端自己写进地址里的形态，配合
+     * {@link PageTurnMode#CLICK} 时可以作为「当前停在第几页」的旁证。</p>
      */
-    private String searchUrlTemplate = "https://s.taobao.com/search?q={keyword}&s={offset}";
+    private String searchUrlTemplate =
+            "https://s.taobao.com/search?q={keyword}&page={page}&search_type=item&tab=all&ie=utf8";
 
     /**
-     * 每页商品数，淘宝列表页按 44 条一页分页。
+     * 每页商品数。仅用于填充 {@code {offset}} 占位符。
+     *
+     * <p>新版搜索页是老式 {@code s} 迁移过来的形态，点击翻页时用不到偏移量；
+     * 实测一页 47 张卡片（48 个位置里有一个是广告位）。</p>
      */
-    private int pageSize = 44;
+    private int pageSize = 48;
+
+    /**
+     * 翻页方式，默认点击站内「下一页」。
+     *
+     * @see PageTurnMode
+     */
+    private PageTurnMode pageTurnMode = PageTurnMode.CLICK;
+
+    /**
+     * 「下一页」按钮选择器。
+     *
+     * <p>淘宝用 fusion（next-）组件，翻页器是 {@code button.next-next}，末页时
+     * 按钮带 {@code disabled} 或 {@code next-btn-disabled}；{@code aria-label} 里
+     * 还会写明「下一页，当前第 N 页」，可用于校验点击是否生效。</p>
+     */
+    private String nextPageSelector = "button.next-next, button[aria-label*=\"下一页\"]";
+
+    /**
+     * 点击下一页后等待列表换新的上限（毫秒）。
+     *
+     * <p>淘宝列表是异步渲染，点完按钮到新卡片出现之间没有可靠的事件可等，
+     * 只能轮询首条商品的 itemId 是否变化。超过这个时间还不变，就认为翻页失败，
+     * 交给分页骨架的重试预算处理。</p>
+     */
+    private long nextPageWaitMillis = 15000;
 
     /**
      * 商品列表项选择器。

@@ -20,6 +20,7 @@ import com.hzj.playwright.exception.PlaywrightStarterException;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.Page;
 import org.junit.jupiter.api.Test;
+import org.mockito.stubbing.Answer;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -212,17 +213,41 @@ class TaobaoSiteAdapterTest {
     }
 
     @Test
-    void shouldBuildSearchUrlWithOffsetAndEncoding() {
+    void shouldBuildSearchUrlWithPageAndEncoding() {
         String first = adapter().searchUrl("蓝牙耳机", 1);
         String third = adapter().searchUrl("蓝牙 耳机", 3);
 
-        assertThat(first).isEqualTo("https://s.taobao.com/search?q=%E8%93%9D%E7%89%99%E8%80%B3%E6%9C%BA&s=0");
-        assertThat(third).contains("q=%E8%93%9D%E7%89%99%20%E8%80%B3%E6%9C%BA").endsWith("&s=88");
+        assertThat(first).isEqualTo("https://s.taobao.com/search?q=%E8%93%9D%E7%89%99%E8%80%B3%E6%9C%BA"
+                + "&page=1&search_type=item&tab=all&ie=utf8");
+        assertThat(third).contains("q=%E8%93%9D%E7%89%99%20%E8%80%B3%E6%9C%BA").contains("&page=3&");
+        // 新版搜索页不认老式 s 偏移量，地址里不该再出现
+        assertThat(third).doesNotContain("&s=");
+    }
+
+    /**
+     * 分页必须把「点击翻页器」传进骨架。
+     *
+     * <p>这条断言防的是回归：一旦有人把 {@code paginate} 改回三参（地址翻页），
+     * 代码照样能编译、第一页照样有 48 条，只是第 2 页之后会被前端重置回第 1 页，
+     * 去重后每页只剩几条 —— 这种错误不会抛异常，只会静默少数据。</p>
+     */
+    @Test
+    void searchPagesShouldPassClickTurnerToPagination() {
+        PlaywrightService service = mock(PlaywrightService.class);
+        // doReturn 而不是 when(...)：paginate 是泛型方法，when 形式会把 T 推断成 Object
+        doReturn(PaginationResult.<TaobaoItem>builder()
+                .startPage(1).endPage(1).lastSuccessPage(1).completed(true)
+                .pagesAttempted(1).items(List.of()).build())
+                .when(service).paginate(any(), any(), any(), any());
+
+        new TaobaoSiteAdapter(service, selectors, List.of())
+                .searchPages("abc", PlaywrightPageTaskOptions.of(1, 1));
+
+        verify(service).paginate(any(), any(), any(TaobaoPageTurner.class), any());
     }
 
     @Test
-    void shouldDetectLoginHosts() {
-        TaobaoSiteAdapter adapter = adapter();
+    void shouldDetectLoginHosts() {        TaobaoSiteAdapter adapter = adapter();
 
         assertThat(adapter.isLoginUrl("https://login.taobao.com/member/login.jhtml")).isTrue();
         assertThat(adapter.isLoginUrl("https://login.tmall.com/?redirect")).isTrue();
@@ -841,14 +866,17 @@ class TaobaoSiteAdapterTest {
     }
 
     /**
-     * 走公共入口验证串联：分页骨架被 Mock 掉，只保留 collector，
+     * 走公共入口验证两阶段串联：列表阶段被 Mock 掉，详情阶段真跑，
      * 断言「列表条数不变 + 每条都补到详情」。
+     *
+     * <p>之所以要分两个 Mock：翻页现在靠点击，分页状态活在列表页内存里，
+     * 详情只能在新页面上采 —— 两阶段是实现的硬约束，测试必须按这个形状搭。</p>
      */
     @Test
     void shouldCombineListAndDetailThroughPublicApi() {
         PlaywrightService service = mock(PlaywrightService.class);
         PlaywrightPage page = mock(PlaywrightPage.class);
-        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc");
+        when(page.url()).thenReturn("https://s.taobao.com/search?q=abc&page=1");
         when(page.waitForSelector(anyString(), anyDouble())).thenReturn(page);
         when(page.title()).thenReturn("详情标题");
         when(page.extract(selectors.getItemSelector())).thenReturn(List.of(
@@ -862,13 +890,24 @@ class TaobaoSiteAdapterTest {
                         .attributes(Map.of("data-nid", "13", "data-title", "商品13",
                                 "href", "//item.taobao.com/item.htm?id=13")).build()));
         when(page.extractNested(anyString(), any())).thenReturn(null);
-        when(service.paginate(any(), any(), any())).thenAnswer(invocation -> {
-            PageCollector<TaobaoItemWithDetail> collector = invocation.getArgument(2);
-            List<TaobaoItemWithDetail> rows = collector.collect(page, 1);
-            return PaginationResult.<TaobaoItemWithDetail>builder()
+
+        // 阶段一：只跑列表 collector，翻页动作本身由 TaobaoPageTurner 负责
+        when(service.paginate(any(), any(), any(), any())).thenAnswer(invocation -> {
+            PageCollector<TaobaoItem> collector = invocation.getArgument(3);
+            List<TaobaoItem> rows = collector.collect(page, 1);
+            return PaginationResult.<TaobaoItem>builder()
                     .startPage(1).endPage(1).lastSuccessPage(1).completed(true)
                     .pagesAttempted(1).items(rows).build();
         });
+        // 阶段二：新页面补详情。用 doAnswer + 无类型 any()：execute 是泛型方法，
+        // any(Class) 在泛型擦除后可能匹配不到具体重载，无类型匹配最稳。
+        Answer<Object> runAction = invocation -> {
+            Function<PlaywrightPage, ?> action = invocation.getArgument(
+                    invocation.getArguments().length - 1);
+            return action.apply(page);
+        };
+        doAnswer(runAction).when(service).execute(any());
+        doAnswer(runAction).when(service).execute(nullable(PlaywrightTaskOptions.class), any());
 
         PaginationResult<TaobaoItemWithDetail> result = new TaobaoSiteAdapter(service, selectors, List.of())
                 .searchPagesWithDetail("abc", PlaywrightPageTaskOptions.of(1, 1));

@@ -42,4 +42,20 @@ class TaobaoSelectorsTest {
         // 默认页签就是「用户评价」，但有的入口是折叠的，先点一次更稳
         assertThat(selectors.isOpenReviewTab()).isTrue();
     }
+
+    /**
+     * 分页默认必须靠点击：新版搜索页把分页状态放在前端内存里，
+     * 直接打开 {@code ?page=2} 会被重置回第 1 页。若默认值被改成 NAVIGATE，
+     * 现象是「第一页 48 条、后面每页只剩几条」，很难联想到是这里。
+     */
+    @Test
+    void paginationShouldClickByDefault() {
+        TaobaoSelectors selectors = TaobaoSelectors.defaults();
+
+        assertThat(selectors.getPageTurnMode()).isEqualTo(PageTurnMode.CLICK);
+        assertThat(selectors.getNextPageSelector()).contains("next-next");
+        assertThat(selectors.getNextPageWaitMillis()).isPositive();
+        // 地址模板不再带老式 s 偏移量
+        assertThat(selectors.getSearchUrlTemplate()).contains("{page}").doesNotContain("&s=");
+    }
 }

@@ -18,6 +18,7 @@ import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.notifier.TaskNotifierSupport;
 import com.hzj.playwright.core.page.PlaywrightPage;
+import com.hzj.playwright.core.pagination.PageTurner;
 import com.hzj.playwright.core.service.PlaywrightService;
 import com.hzj.playwright.exception.HumanChallengeException;
 import com.hzj.playwright.exception.PlaywrightStarterException;
@@ -203,8 +204,14 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     /**
      * 按页码区间分页采集：单页失败按选项预算重试，失败时返回断点而不抛异常。
      *
-     * <p>淘宝在超出结果集时会重复返回上一页，因此这里按 {@code siteId + itemId} 去重：
-     * 某一页如果全是已采过的商品，会被当作「没有新数据」，配合
+     * <p><b>翻页靠点击，不靠地址。</b>新版搜索页的分页状态只活在前端内存里，
+     * 直接打开 {@code ?page=2} 会被重置回第 1 页（实测 47 条里 46 条与第 1 页重复），
+     * 所以这里交给 {@link TaobaoPageTurner}：第 1 页正常打开，之后滚动到底点「下一页」。
+     * 想改回地址分页，把 {@code TaobaoSelectors#pageTurnMode} 设为
+     * {@link com.hzj.ecommerce.core.taobao.selector.PageTurnMode#NAVIGATE} 即可。</p>
+     *
+     * <p>去重按 {@code siteId + itemId}：淘宝翻到结果集末尾会循环回前面的商品，
+     * 某一页全是已采过的商品时会被当作「没有新数据」，配合
      * {@code stopOnEmptyPage=true} 自然结束遍历，不会一直翻到 {@code endPage}。</p>
      *
      * @param keyword 关键词
@@ -215,16 +222,46 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
     public PaginationResult<TaobaoItem> searchPages(String keyword, PlaywrightPageTaskOptions options) {
         Set<String> seen = new HashSet<>();
         PlaywrightTaskOptions taskOptions = options == null ? null : options.getTaskOptions();
+        int startPage = options == null ? 1 : options.getStartPage();
+        int endPage = options == null ? startPage : options.getEndPage();
+        int[] rawTotal = {0};
+        long startedAt = System.currentTimeMillis();
+        log.info("列表采集开始: keyword=\"{}\", 页码 {}→{}, 首页地址={}",
+                keyword, startPage, endPage, searchUrl(keyword, startPage));
         PaginationResult<TaobaoItem> result = playwrightService.paginate(options,
                 pageNo -> searchUrl(keyword, pageNo),
-                (page, pageNo) -> retainNew(parseCurrentPage(page, pageNo, taskOptions), seen));
-        int rawTotal = result.getPages().stream()
-                .mapToInt(PaginationResult.PageStat::getItemCount)
-                .sum();
-        if (rawTotal > result.getItems().size()) {
-            log.info("淘宝分页去重: 原始 {} 条，去重后 {} 条", rawTotal, result.getItems().size());
+                pageTurner(keyword),
+                (page, pageNo) -> {
+                    List<TaobaoItem> parsed = parseCurrentPage(page, pageNo, taskOptions);
+                    List<TaobaoItem> fresh = retainNew(parsed, seen);
+                    rawTotal[0] += parsed.size();
+                    // 每页都报一次：翻页靠点击，一旦点击没生效，这里会连续几页「新增 0 条」，
+                    // 比等到最后看总数更好定位
+                    log.info("第 {} 页: 解析 {} 条, 新增 {} 条, 累计 {} 条",
+                            pageNo, parsed.size(), fresh.size(), seen.size());
+                    return fresh;
+                });
+        int deduped = result.getItems().size();
+        if (rawTotal[0] > deduped) {
+            log.info("列表去重: 原始 {} 条, 去重后 {} 条, 剔除重复 {} 条",
+                    rawTotal[0], deduped, rawTotal[0] - deduped);
+        }
+        log.info("列表采集结束: 页码 {}-{}, 尝试 {} 页, 完成={}, 共 {} 条, 耗时 {} ms",
+                result.getStartPage(), result.getEndPage(), result.getPagesAttempted(),
+                result.isCompleted(), deduped, System.currentTimeMillis() - startedAt);
+        if (!result.isCompleted() && result.getErrorMessage() != null) {
+            log.warn("列表采集中断: 停在 {} 页, 原因: {}", result.getLastSuccessPage(), result.getErrorMessage());
         }
         return result;
+    }
+
+    /**
+     * 创建本次分页用的翻页动作。
+     *
+     * <p>每次分页都要新建一个：它内部记着「当前停在第几页」，跨任务复用会把游标带串。</p>
+     */
+    private PageTurner pageTurner(String keyword) {
+        return new TaobaoPageTurner(searchUrl(keyword, 1), selectors);
     }
 
     /**
@@ -248,8 +285,9 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      *
      * <p>其余行为：</p>
      * <ul>
-     *     <li>详情复用<b>同一个页面</b>顺序导航，不新建 page —— 翻页本来就靠地址而不是点击，
-     *         列表数据在离开前已解析成对象，导航走不会丢数据；</li>
+     *     <li><b>分两个阶段</b>：先把列表全部翻完，再单独开一个页面逐条采详情。
+     *         原因是翻页靠点击，分页状态活在列表页的内存里 —— 采详情时导航走，
+     *         回来分页就重置到第 1 页了。两阶段把「翻页」和「采详情」彻底解耦；</li>
      *     <li>详情采失败<b>不会</b>让某一页变成失败页：异常一律不外抛，只写进 {@code detailError}，
      *         否则分页骨架会把 collector 异常当整页失败并重试，导致重复采列表页、断点回退；</li>
      *     <li>采哪些区域由 {@link TaobaoDetailOptions} 决定，默认只采核心区。</li>
@@ -266,18 +304,63 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
         TaobaoDetailOptions effective = detailOptions == null
                 ? TaobaoDetailOptions.defaults()
                 : detailOptions;
-        Set<String> seen = new HashSet<>();
         PlaywrightTaskOptions taskOptions = options == null ? null : options.getTaskOptions();
-        PaginationResult<TaobaoItemWithDetail> result = playwrightService.paginate(options,
-                pageNo -> searchUrl(keyword, pageNo),
-                (page, pageNo) -> attachDetails(page,
-                        retainNew(parseCurrentPage(page, pageNo, taskOptions), seen),
-                        taskOptions, effective));
+
+        log.info("组合采集开始: keyword=\"{}\", 详情区域[参数={}, 评价={}{}, 图文={}], 单条重试={}, 详情间隔={} ms",
+                keyword, effective.isFetchParams(),
+                effective.isFetchReviews(),
+                effective.isFetchReviews() ? "(上限 " + effective.getReviewLimit() + " 条)" : "",
+                effective.isFetchDescImages(),
+                effective.getDetailRetries(), effective.getIntervalMillis());
+
+        // 阶段一：翻完列表。这一步独占页面，中途绝不能导航走，否则分页状态会丢。
+        PaginationResult<TaobaoItem> listResult = searchPages(keyword, options);
+
+        // 阶段二：列表页已关闭，另起页面逐条采详情，不回写列表页任何状态。
+        long detailStartedAt = System.currentTimeMillis();
+        List<TaobaoItemWithDetail> rows = attachDetailsInFreshPage(
+                listResult.getItems(), taskOptions, effective);
+        long detailCostMillis = System.currentTimeMillis() - detailStartedAt;
+
+        PaginationResult<TaobaoItemWithDetail> result = PaginationResult.<TaobaoItemWithDetail>builder()
+                .taskId(listResult.getTaskId())
+                .startPage(listResult.getStartPage())
+                .endPage(listResult.getEndPage())
+                .lastSuccessPage(listResult.getLastSuccessPage())
+                .completed(listResult.isCompleted())
+                .pagesAttempted(listResult.getPagesAttempted())
+                .items(rows)
+                .pages(listResult.getPages())
+                .errorType(listResult.getErrorType())
+                .errorMessage(listResult.getErrorMessage())
+                .error(listResult.getError())
+                .costMillis(listResult.getCostMillis() + detailCostMillis)
+                .build();
         long detailRows = result.getItems().stream().filter(TaobaoItemWithDetail::hasDetail).count();
         long failedRows = result.getItems().stream().filter(TaobaoItemWithDetail::detailFailed).count();
-        log.info("淘宝分页+详情完成: keyword={}, 列表 {} 条, 详情 {} 条, 失败 {} 条, 耗时 {} ms",
-                keyword, result.getItems().size(), detailRows, failedRows, result.getCostMillis());
+        log.info("淘宝分页+详情完成: keyword={}, 列表 {} 条, 详情 {} 条, 失败 {} 条, "
+                        + "列表耗时 {} ms, 详情耗时 {} ms",
+                keyword, result.getItems().size(), detailRows, failedRows,
+                listResult.getCostMillis(), detailCostMillis);
         return result;
+    }
+
+    /**
+     * 在一个新页面上顺序补采详情。
+     *
+     * <p>列表为空时干脆不开页面 —— 空结果通常是关键词没命中，开一次浏览器毫无收益。</p>
+     */
+    private List<TaobaoItemWithDetail> attachDetailsInFreshPage(List<TaobaoItem> items,
+                                                               PlaywrightTaskOptions taskOptions,
+                                                               TaobaoDetailOptions options) {
+        if (items.isEmpty()) {
+            return List.of();
+        }
+        Function<PlaywrightPage, List<TaobaoItemWithDetail>> action =
+                page -> attachDetails(page, items, taskOptions, options);
+        return taskOptions == null
+                ? playwrightService.execute(action)
+                : playwrightService.execute(taskOptions, action);
     }
 
     /**
@@ -301,14 +384,20 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                                              PlaywrightTaskOptions taskOptions,
                                              TaobaoDetailOptions options) {
         List<TaobaoItemWithDetail> rows = new ArrayList<>(items.size());
+        int total = items.size();
         int attempted = 0;
         int success = 0;
         boolean stopRest = false;
-        for (TaobaoItem item : items) {
+        long startedAt = System.currentTimeMillis();
+        log.info("详情补采开始: 共 {} 条, 逐条串行采集", total);
+        for (int i = 0; i < total; i++) {
+            TaobaoItem item = items.get(i);
             TaobaoItemWithDetail row = new TaobaoItemWithDetail(item);
             rows.add(row);
             String url = item == null ? null : item.getUrl();
             if (url == null || url.isBlank() || stopRest) {
+                log.info("[{}/{}] id={} 跳过: {}", i + 1, total, itemIdOf(item),
+                        stopRest ? "本批已停止（校验/登录）" : "无详情地址");
                 continue;
             }
             if (attempted > 0 && !sleep(options.getIntervalMillis())) {
@@ -317,19 +406,66 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                 stopRest = true;
                 continue;
             }
-            long startedAt = System.currentTimeMillis();
+            long itemStartedAt = System.currentTimeMillis();
             try {
                 stopRest = collectOneDetail(page, url, taskOptions, options, row);
             } finally {
-                row.setDetailCostMillis(System.currentTimeMillis() - startedAt);
+                row.setDetailCostMillis(System.currentTimeMillis() - itemStartedAt);
             }
             attempted++;
             if (row.hasDetail()) {
                 success++;
             }
+            log.info("[{}/{}] id={} {} 耗时 {} ms", i + 1, total, itemIdOf(item),
+                    describeRow(row), row.getDetailCostMillis());
         }
-        log.info("本页详情补采: 尝试 {} 条，成功 {} 条，列表共 {} 条", attempted, success, rows.size());
+        long cost = System.currentTimeMillis() - startedAt;
+        int failed = (int) rows.stream().filter(TaobaoItemWithDetail::detailFailed).count();
+        log.info("详情补采结束: 共 {} 条, 尝试 {} 条, 成功 {} 条, 失败 {} 条, 跳过 {} 条, "
+                        + "平均 {} ms/条, 总耗时 {} ms",
+                total, attempted, success, failed, total - attempted,
+                attempted == 0 ? 0 : cost / attempted, cost);
         return rows;
+    }
+
+    /**
+     * 一行说明某条详情采到了什么，用于逐条进度日志。
+     *
+     * <p>只报「有没有、多少条」，不打印标题正文 —— 日志是给人扫的，不是数据副本。</p>
+     */
+    private static String describeRow(TaobaoItemWithDetail row) {
+        if (row.detailFailed()) {
+            return "失败(" + row.getDetailError() + ")";
+        }
+        TaobaoDetail detail = row.getDetail();
+        return detail == null ? "无详情" : describeDetail(detail);
+    }
+
+    /**
+     * 一份详情采到了什么：核心区是否拿到 + 三个扩展区域各多少条。
+     */
+    private static String describeDetail(TaobaoDetail detail) {
+        return "核心区[标题" + (detail.getTitle() == null ? "✗" : "✓")
+                + " 价格" + (detail.getPrice() == null ? "✗" : "✓")
+                + " SKU " + sizeOf(detail.getSkus())
+                + " 图 " + sizeOf(detail.getImages())
+                + "] 参数 " + detail.paramCount()
+                + " 评价 " + detail.reviewCount()
+                + " 图文 " + detail.descImageCount();
+    }
+
+    /**
+     * 列表项 ID，日志用；列表项可能为空（兜底行）。
+     */
+    private static String itemIdOf(TaobaoItem item) {
+        return item == null || item.getItemId() == null ? "?" : item.getItemId();
+    }
+
+    /**
+     * 集合大小，null 当 0。
+     */
+    private static int sizeOf(List<?> values) {
+        return values == null ? 0 : values.size();
     }
 
     /**
@@ -649,11 +785,20 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
         TaobaoDetailOptions effective = detailOptions == null
                 ? TaobaoDetailOptions.defaults()
                 : detailOptions;
+        log.info("单条详情开始: url={}, 区域[参数={}, 评价={}{}, 图文={}]",
+                maskUrl(url), effective.isFetchParams(),
+                effective.isFetchReviews(),
+                effective.isFetchReviews() ? "(上限 " + effective.getReviewLimit() + " 条)" : "",
+                effective.isFetchDescImages());
+        long startedAt = System.currentTimeMillis();
         Function<PlaywrightPage, TaobaoDetail> action =
                 page -> fillDetail(page, url, taskOptions, effective);
-        return taskOptions == null
+        TaobaoDetail detail = taskOptions == null
                 ? playwrightService.execute(action)
                 : playwrightService.execute(taskOptions, action);
+        log.info("单条详情完成: id={}, {}, 耗时 {} ms",
+                detail.getItemId(), describeDetail(detail), System.currentTimeMillis() - startedAt);
+        return detail;
     }
 
     /**
@@ -733,19 +878,23 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * 对评价采集不是坏事，但对「只要参数」的场景是纯粹的额外开销。</p>
      */
     private void collectParams(PlaywrightPage page, TaobaoDetail detail) {
+        long startedAt = System.currentTimeMillis();
         int added = TaobaoDetailParser.fillParams(jsString(page, TaobaoDetailScripts.EXTRACT_PARAMS), detail);
         if (added > 0) {
-            log.info("参数信息采集完成: {} 条", added);
+            log.info("参数信息采集完成: {} 条（默认展开，耗时 {} ms）",
+                    added, System.currentTimeMillis() - startedAt);
             return;
         }
         Boolean clicked = jsBoolean(page, TaobaoDetailScripts.OPEN_PARAMS_TAB);
         if (!Boolean.TRUE.equals(clicked)) {
-            log.info("参数信息为空且未找到页签入口，跳过");
+            log.info("参数信息为空且未找到页签入口，跳过（耗时 {} ms）",
+                    System.currentTimeMillis() - startedAt);
             return;
         }
         sleepQuietly(selectors.getParamTabWaitMillis());
         added = TaobaoDetailParser.fillParams(jsString(page, TaobaoDetailScripts.EXTRACT_PARAMS), detail);
-        log.info("参数信息采集完成（点开页签后）: {} 条", added);
+        log.info("参数信息采集完成: {} 条（点开页签后，耗时 {} ms）",
+                added, System.currentTimeMillis() - startedAt);
     }
 
     /**
@@ -755,6 +904,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * 两处都填会掩盖「到底哪个来源生效」的问题。</p>
      */
     private void collectReviews(PlaywrightPage page, TaobaoDetail detail, int limit) {
+        long startedAt = System.currentTimeMillis();
         if (detail.getReviewSummary() == null) {
             TaobaoDetailParser.fillReviewHead(jsString(page, TaobaoDetailScripts.EXTRACT_REVIEW_HEAD), detail);
         }
@@ -766,18 +916,29 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
             String script = TaobaoDetailScripts.EXTRACT_REVIEWS
                     .replace(TaobaoDetailScripts.REVIEW_LIMIT_PLACEHOLDER, String.valueOf(limit));
             Object value = page.js(script);
-            List<TaobaoDetail.Review> reviews =
-                    TaobaoDetailParser.parseReviews(value == null ? null : String.valueOf(value));
+            TaobaoDetailParser.ReviewPayload payload =
+                    TaobaoDetailParser.parseReviewPayload(value == null ? null : String.valueOf(value));
+            List<TaobaoDetail.Review> reviews = payload.reviews();
             if (!reviews.isEmpty()) {
                 detail.setReviews(reviews);
             }
             if (detail.getReviewSummary() == null) {
                 TaobaoDetailParser.fillReviewHead(jsString(page, TaobaoDetailScripts.EXTRACT_REVIEW_HEAD), detail);
             }
-            log.info("评价采集完成: {} 条（limit={}）", reviews.size(), limit);
+            long cost = System.currentTimeMillis() - startedAt;
+            if (reviews.isEmpty()) {
+                // 0 条有三种原因，日志必须能区分：没展开、页面真的没评价、选择器改版
+                log.warn("评价采集为空: 展开动作={}, 命中 {} 条 (limit={}), 耗时 {} ms。"
+                                + "若其它商品也是 0，多半是评价区类名改版，需重新校准 extract-reviews.js",
+                        payload.opened(), payload.total(), limit, cost);
+                return;
+            }
+            log.info("评价采集完成: 取 {} 条 / 命中 {} 条（展开动作={}, limit={}, 耗时 {} ms）",
+                    reviews.size(), payload.total(), payload.opened(), limit, cost);
         } catch (RuntimeException e) {
             // 评价是扩展信息，采不到不该影响核心字段；脚本里已含滚动等待，这里不再重试
-            log.warn("评价采集失败，已跳过: {}", e.getMessage());
+            log.warn("评价采集失败，已跳过（耗时 {} ms）: {}",
+                    System.currentTimeMillis() - startedAt, e.getMessage());
         }
     }
 
@@ -835,6 +996,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      */
     private List<String> loadDescImages(PlaywrightPage page, String descUrl) {
         Page raw = null;
+        long startedAt = System.currentTimeMillis();
         try {
             raw = page.context().newPage();
             // 后台标签页会被 Chrome 降低渲染优先级，描述页的图要等更久才写入 img
@@ -846,10 +1008,13 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
             Object value = raw.evaluate(TaobaoDetailScripts.EXTRACT_DESC_IMAGES);
             List<String> images = TaobaoDetailParser.parseStringList(
                     value == null ? null : String.valueOf(value));
-            log.info("图文详情采集完成: 图片 {} 张", images.size());
+            log.info("图文详情采集完成: 图片 {} 张（等渲染 {} ms，总耗时 {} ms）",
+                    images.size(), selectors.getDescRenderMillis(),
+                    System.currentTimeMillis() - startedAt);
             return images;
         } catch (RuntimeException e) {
-            log.warn("图文详情采集失败，已跳过: {}", e.getMessage());
+            log.warn("图文详情采集失败，已跳过（耗时 {} ms）: {}",
+                    System.currentTimeMillis() - startedAt, e.getMessage());
             return new ArrayList<>();
         } finally {
             if (raw != null) {
