@@ -376,17 +376,23 @@ public class WecomTaskNotifier implements TaskNotifier {
 
 | 角色 | 职责 |
 | --- | --- |
-| `ChallengeDetector` | 检测器接口：`name()` / `order()` / `enabled()` / `detect(page)`，返回 `ChallengeHit` 或 `null` |
-| `HumanVerificationDetector` | 人机校验（滑块 / 点选 / punish 风控页），跨 frame 判定 |
-| `CaptchaDetector` | 验证码（图形 / 短信 / 报错提示） |
-| `ChallengeDetectorManager` | 管理器链：按 `order()` 依次执行，首个命中即返回；自身也实现检测器接口（组合模式） |
+| `ChallengeDetector` | 检测器接口：`name()` / `order()` / `enabled()` / `detect(page)`，返回 `ChallengeHit` 或 `null`；外部扩展的唯一契约 |
+| `HumanVerificationDetector` | 人机校验（滑块 / 点选 / punish 风控页），跨 frame 判定；内置只有跨站点文案，**不含任何站点选择器** |
+| `CaptchaDetector` | 验证码（图形 / 短信 / 报错提示）；同上，选择器只留跨站点命名 |
+| `ChallengeDetectorManager` | 检测的唯一执行入口：按 `order()` 依次执行，首个命中即返回；自身也实现检测器接口（组合模式） |
 | `ChallengeHit` | 命中结果：`type` + `detector` + `reason` + `frameUrl`（已去 query） |
 
+**特征归属**：`#nc_1_wrapper` / `#baxia-dialog` / `iframe[src*="punish"]` / `#J_CheckCode` 这类
+是站点风控组件的命名，属于站点知识，由站点层（如 `TaobaoSelectors`）注入。Starter 只提供
+「扫描机制 + payload」两部分：跨站点文案（`请完成安全验证` / `verify you are human` /
+`unusual traffic`）与 frame 遍历、可见性过滤、判定顺序。这样新增站点时只需写一份选择器表，
+不必重抄 200 行扫描逻辑。
+
 ```java
-// 默认链：人机校验 → 验证码；URL 特征默认关闭，站点专属特征由各检测器补
+// 默认链：人机校验 → 验证码；两者都只有跨站点文案，选择器 / URL 特征由站点层补
 ChallengeDetector chain = ChallengeDetectorManager.defaults();
 
-// 站点定制：把淘宝的 punish 特征交给人机校验检测器
+// 站点定制：把淘宝的 punish 特征交给人机校验检测器（选择器全部来自站点层）
 ChallengeDetector taobaoChain = ChallengeDetectorManager.of(
         HumanVerificationDetector.builder()
                 .selectors(List.of("#nc_1_wrapper", "#baxia-dialog"))
@@ -398,6 +404,13 @@ page.assertNoChallenge(taobaoChain);                    // 命中抛 HumanChalle
 ChallengeHit hit = page.detectChallenge(taobaoChain);   // 只要结果，不抛
 page.waitForHuman(taobaoChain, 120_000, 2_000);         // 原地等人工解开验证，超时抛异常
 ```
+
+Spring 链路里由 `PlaywrightConfiguration` 用构造器装配唯一一条链 Bean：容器内所有
+`ChallengeDetector` Bean 自动进链（外部扩展只需实现接口并注册 Bean），内置两个检测器是否
+参与由 `PlaywrightStaticConfig.detector` 的开关决定（`enabled` / `humanVerification` /
+`captcha`，关闭则不注入），链条本身由 `DetectorChains.build` 统一组装。
+`PlaywrightPage` 只依赖检测器接口，不认识任何具体策略；不传检测器时用装配层注入的默认链，
+两者都没有就不检测。
 
 容器内所有 `ChallengeDetector` Bean 会被自动收进 `playwrightChallengeDetectorManager`，新增校验形态只需加一个 Bean：
 
@@ -612,11 +625,12 @@ playwright-spring-boot-starter/
 │   │   │   └── ActionGuard.java / DefaultActionGuard.java
 │   │   ├── detector/                                # 人机校验检测器（策略模式 + 检测器链）
 │   │   │   ├── ChallengeDetector.java               # 检测器接口
-│   │   │   ├── ChallengeDetectorManager.java        # 管理器链，本身也是检测器
+│   │   │   ├── ChallengeDetectorManager.java        # 管理器链，本身也是检测器（唯一执行入口）
+│   │   │   ├── DetectorChains.java                  # 链装配：外部 Bean + 内置实现按开关合并
 │   │   │   ├── ChallengeScanner.java                # 可见作用域扫描（主文档 + 可见子 frame）
 │   │   │   ├── entity/ChallengeHit.java             # 命中结果：类型 / 检测器 / 依据 / frame 地址
 │   │   │   ├── enums/ChallengeType.java
-│   │   │   └── impl/                                # HumanVerificationDetector / CaptchaDetector
+│   │   │   └── impl/                                # HumanVerificationDetector / CaptchaDetector（不含站点特征）
 │   │   ├── notifier/                                # 任务异常通知扩展点
 │   │   │   ├── TaskNotifier.java
 │   │   │   └── TaskNotifierSupport.java

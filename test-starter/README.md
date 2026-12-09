@@ -128,11 +128,13 @@ PlaywrightPage page = service.open(url, options);
 
 检测能力在 `core/detector` 下按策略模式拆分：`ChallengeDetector` 接口 + `HumanVerificationDetector`（滑块 / punish 风控页）+ `CaptchaDetector`（图形 / 短信验证码），由 `ChallengeDetectorManager` 串成链，按 `order()` 执行、首个命中即返回。
 
+**特征归属**：内置的两个检测器只带跨站点文案（`请完成安全验证`、`verify you are human`、`unusual traffic`），`#nc_1_wrapper`、`#baxia-dialog`、`#J_CheckCode` 这类选择器属于站点知识，由站点层注入——所以下面「站点定制」那段不是可选项，而是接入站点时必做的一步。
+
 ```java
-// 默认链：人机校验 → 验证码
+// 默认链：人机校验 → 验证码（都只有文案，选择器为空）
 ChallengeDetector chain = ChallengeDetectorManager.defaults();
 
-// 站点定制：把淘宝的 punish 特征交给人机校验检测器
+// 站点定制：把淘宝的选择器与 URL 特征补齐（实际由 TaobaoSelectors 提供）
 ChallengeDetector taobaoChain = ChallengeDetectorManager.of(
         HumanVerificationDetector.builder()
                 .selectors(List.of("#nc_1_wrapper", "#baxia-dialog"))
