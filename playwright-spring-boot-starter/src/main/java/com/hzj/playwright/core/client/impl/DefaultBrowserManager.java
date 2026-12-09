@@ -36,12 +36,17 @@ import java.util.function.Function;
  * <p>静态配置在构造时读取一次；运行时配置在每次创建页面时读取，因此不同任务可以
  * 使用不同视口、语言与登录态。Playwright 实例由外部注入并统一管理关闭。</p>
  *
- * <p><b>连接按端点复用</b>：{@link PlaywrightTaskOptions#getCdpEndpoint()} 给出了端点时，
+ * <p><b>连接按端点复用</b>：{@link PlaywrightTaskOptions#getCdp()} 给出了端点时，
  * 该端点对应一条独立的 {@link Browser} 连接并缓存复用，任务结束只关页面、不断连接。
  * 这样同一进程可以按请求接管不同客户机，第二个请求不必再付一次 CDP 握手成本。</p>
  *
- * <p><b>空闲回收</b>：端点超过 30 分钟未被使用会被回收。回收只断开 WebSocket，
- * 不会关闭被接管的浏览器（实测进程与标签页均保留），客户下次调用重新握手一次即可。</p>
+ * <p><b>模式唯一开关是 launchMode</b>：{@code CDP} 模式必须由任务传入端点，
+ * {@code LAUNCH} 模式不接受端点，两者错配都在任务入口直接抛异常，
+ * 不会退化成「以为在接管客户机、其实在本机自启了一个无头浏览器」。</p>
+ *
+ * <p><b>空闲回收</b>：端点超过 30 分钟未被使用会被回收。回收在独立单线程上执行，
+ * 调用方只做异步移交；只断开 WebSocket，不会关闭被接管的浏览器
+ * （实测进程与标签页均保留），客户下次调用重新握手一次即可。</p>
  */
 public class DefaultBrowserManager extends AbstractBrowserManager {
 
