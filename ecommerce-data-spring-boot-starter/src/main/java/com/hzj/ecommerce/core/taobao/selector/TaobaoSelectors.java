@@ -143,6 +143,7 @@ public class TaobaoSelectors {
             "input[id*=\"captcha\"]",
             "img[src*=\"captcha\"]",
             "img[src*=\"verifycode\"]",
+            "img[src*=\"checkcode\"]",
             ".verify-code",
             "[class*=\"captcha\"]"));
 
