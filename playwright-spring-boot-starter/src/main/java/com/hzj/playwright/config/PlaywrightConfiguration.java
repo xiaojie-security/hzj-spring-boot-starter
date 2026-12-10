@@ -37,11 +37,6 @@ import org.springframework.context.annotation.Lazy;
 public class PlaywrightConfiguration {
 
     /**
-     * 注册底层 Playwright 驱动实例。
-     *
-     * @return Playwright 实例
-     */
-    /**
      * 启动期静态配置：读取一次，供 Playwright 实例与 BrowserManager 共享。
      *
      * <p>{@code browsersPath} 字段在此处决定驱动从哪个目录读取已下载的内核。</p>
