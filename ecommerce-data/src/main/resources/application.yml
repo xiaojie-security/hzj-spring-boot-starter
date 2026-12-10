@@ -28,3 +28,11 @@ playwright:
   # chrome.exe --remote-debugging-port=9222 --user-data-dir="C:\chrome-cdp-profile"
   # msedge.exe --remote-debugging-port=9222 --user-data-dir="C:\edge-cdp-profile"
   # 启动成功访问：http://127.0.0.1:9222/json/version
+
+  # 任务通知：出现滑块（captcha）、等待人工超时、分页失败、重试失败时通知谁。
+  # 滑块只能由坐在这台机器前的人拖，所以单机版用桌面弹窗；无图形界面时自动降级为日志。
+  notifier:
+    enabled: true
+    # DESKTOP 系统托盘弹窗（默认）；LOG 只写日志、不弹窗
+    channel: DESKTOP
+    title: 淘宝采集
