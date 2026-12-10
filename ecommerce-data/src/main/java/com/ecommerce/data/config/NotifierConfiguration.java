@@ -3,10 +3,10 @@ package com.ecommerce.data.config;
 import com.ecommerce.data.notifier.DesktopTaskNotifier;
 import com.ecommerce.data.notifier.LogTaskNotifier;
 import com.ecommerce.data.notifier.NoopTaskNotifier;
+import com.ecommerce.data.properties.PlaywrightNotifierProperties;
 import com.hzj.playwright.core.notifier.TaskNotifier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -22,7 +22,6 @@ import org.springframework.context.annotation.Configuration;
  */
 @Slf4j
 @Configuration
-@EnableConfigurationProperties(NotifierProperties.class)
 public class NotifierConfiguration {
 
     /**
@@ -33,12 +32,12 @@ public class NotifierConfiguration {
      */
     @Bean
     @ConditionalOnMissingBean(TaskNotifier.class)
-    public TaskNotifier taskNotifier(NotifierProperties properties) {
+    public TaskNotifier taskNotifier(PlaywrightNotifierProperties properties) {
         if (!properties.isEnabled()) {
             log.info("任务通知已关闭（playwright.notifier.enabled=false）");
             return NoopTaskNotifier.INSTANCE;
         }
-        if (properties.getChannel() == NotifierProperties.Channel.LOG) {
+        if (properties.getChannel() == PlaywrightNotifierProperties.Channel.LOG) {
             log.info("任务通知方式: 日志");
             return new LogTaskNotifier();
         }

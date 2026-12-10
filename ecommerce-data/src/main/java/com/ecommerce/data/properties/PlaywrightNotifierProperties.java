@@ -1,7 +1,8 @@
-package com.ecommerce.data.config;
+package com.ecommerce.data.properties;
 
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.stereotype.Component;
 
 /**
  * 任务通知配置。
@@ -14,7 +15,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  */
 @Data
 @ConfigurationProperties(prefix = "playwright.notifier")
-public class NotifierProperties {
+@Component
+public class PlaywrightNotifierProperties {
 
     /**
      * 是否启用通知，默认 true。
