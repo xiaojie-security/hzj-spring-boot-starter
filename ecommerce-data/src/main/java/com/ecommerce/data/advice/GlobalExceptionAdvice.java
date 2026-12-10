@@ -4,8 +4,11 @@ package com.ecommerce.data.advice;
 import com.ecommerce.data.annotation.IgnoreResult;
 import com.ecommerce.data.constant.ExceptionConstant;
 import com.ecommerce.data.domain.result.Result;
+import com.ecommerce.data.support.ErrorMessages;
 import com.hzj.ecommerce.core.taobao.exception.TaobaoLoginRequiredException;
 import com.hzj.playwright.exception.HumanChallengeException;
+import com.hzj.playwright.exception.PlaywrightStarterException;
+import com.microsoft.playwright.PlaywrightException;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
@@ -199,6 +202,32 @@ public class GlobalExceptionAdvice {
         data.put("reason", exception.getMessage());
         return Result.create(HttpStatus.UNAUTHORIZED.value(),
                 ExceptionConstant.SITE_LOGIN_REQUIRED, data);
+    }
+
+    /**
+     * 处理浏览器不可用（连不上 CDP 端点、驱动起不来）。
+     *
+     * <p><b>为什么不交给通用 500</b>：单机版最高频的失败就是「忘了先启动浏览器」，
+     * 通用 500 只回「系统内部错误」，客户和运维都得去翻日志才知道是端口没开。
+     * 503 是「依赖不可用」的语义，配上明确的操作提示，一眼能对上。</p>
+     *
+     * <p>原始信息只取首行放进 {@code data.reason}：{@code PlaywrightException} 的消息
+     * 是多行 JSON（驱动版本、日志路径），整段回给前端既难读也不必要。</p>
+     *
+     * @param exception 浏览器层异常
+     * @return 统一响应结果
+     */
+    @ResponseStatus(HttpStatus.SERVICE_UNAVAILABLE)
+    @ExceptionHandler({PlaywrightException.class, PlaywrightStarterException.class})
+    public Result handleBrowserUnavailable(RuntimeException exception) {
+        log.error("GlobalExceptionAdvice.handleBrowserUnavailable 浏览器不可用, uri={}, type={}",
+                currentUri(),
+                exception.getClass().getName(),
+                exception);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("reason", ErrorMessages.summarize(exception.getMessage()));
+        return Result.create(HttpStatus.SERVICE_UNAVAILABLE.value(),
+                ExceptionConstant.BROWSER_UNAVAILABLE, data);
     }
 
     /**

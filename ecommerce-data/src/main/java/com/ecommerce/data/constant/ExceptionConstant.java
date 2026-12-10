@@ -830,6 +830,16 @@ public final class ExceptionConstant {
             "站点登录态已失效，请在浏览器窗口中重新登录后重试";
 
     /**
+     * 浏览器不可用：连不上 CDP 端点。
+     *
+     * <p>文案直接把「怎么起浏览器」写在里面。单机版这个错的占比最高，
+     * 让客户自己去猜「系统内部错误」是什么意思，成本远高于多写这几十个字。</p>
+     */
+    public static final String BROWSER_UNAVAILABLE =
+            "浏览器不可用：请先启动带调试端口的浏览器（chrome.exe --remote-debugging-port=9222 "
+                    + "--user-data-dir=\"C:\\chrome-cdp-profile\"），并确认 playwright.cdp.endpoint 配置正确";
+
+    /**
      * 私有构造方法，防止实例化。
      */
     private ExceptionConstant() {
