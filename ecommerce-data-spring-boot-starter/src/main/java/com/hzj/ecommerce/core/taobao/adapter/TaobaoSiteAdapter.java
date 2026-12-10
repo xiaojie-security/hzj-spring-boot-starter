@@ -840,7 +840,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
             collectParams(page, detail);
         }
         if (options.isFetchReviews()) {
-            collectReviews(page, detail, options.getReviewLimit());
+            collectReviews(page, detail, options.getReviewLimit(), taskOptions);
         }
         if (options.isFetchDescImages() && parsed.descUrl() != null) {
             detail.setDescImages(loadDescImages(page, parsed.descUrl()));
@@ -902,8 +902,37 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      *
      * <p>概要在内嵌数据里通常已有（{@code rateVO}），这里只在缺失时用 DOM 兜底 ——
      * 两处都填会掩盖「到底哪个来源生效」的问题。</p>
+     *
+     * <p>包内可见，便于用 Mock 页面单测「展开成功却只拿到个位数」的校验态分支。</p>
      */
-    private void collectReviews(PlaywrightPage page, TaobaoDetail detail, int limit) {
+    void collectReviews(PlaywrightPage page, TaobaoDetail detail, int limit,
+                        PlaywrightTaskOptions taskOptions) {
+        collectReviews(page, detail, limit, taskOptions, false);
+    }
+
+    /**
+     * 判定「展开成功却只有个位数」是不是可疑的校验态。
+     *
+     * <p>脚本正常展开后不应只有 2 条预览：这通常是人机校验弹层挡住了评价浮层，
+     * 脚本把「两轮滚动无增长」误判成了到底。{@code no-button} 表示页面上压根没有
+     * 「查看全部评价」入口（老版页面或确实没有评价），此时不怀疑校验。</p>
+     *
+     * @param payload 评价脚本返回值，可为空
+     * @return true 表示需要复查检测器
+     */
+    static boolean suspiciousReviewCount(TaobaoDetailParser.ReviewPayload payload) {
+        if (payload == null) {
+            return false;
+        }
+        return payload.total() <= 2 && !"no-button".equals(payload.opened());
+    }
+
+    /**
+     * 实际采集逻辑。{@code retried} 保证重采只有一次：人工解除后校验若仍在，
+     * 不再递归，按原样返回并把异常条数 warn 出来。
+     */
+    private void collectReviews(PlaywrightPage page, TaobaoDetail detail, int limit,
+                                PlaywrightTaskOptions taskOptions, boolean retried) {
         long startedAt = System.currentTimeMillis();
         if (detail.getReviewSummary() == null) {
             TaobaoDetailParser.fillReviewHead(jsString(page, TaobaoDetailScripts.EXTRACT_REVIEW_HEAD), detail);
@@ -919,6 +948,21 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
             TaobaoDetailParser.ReviewPayload payload =
                     TaobaoDetailParser.parseReviewPayload(value == null ? null : String.valueOf(value));
             List<TaobaoDetail.Review> reviews = payload.reviews();
+
+            // 必须在写入 detail 之前复查：页面打开时的检测早于点「查看全部评价」，
+            // 校验正是这个交互触发的；不能把校验态的 2 条预览当成正常结果留下。
+            boolean suspicious = suspiciousReviewCount(payload);
+            if (suspicious && !retried) {
+                ChallengeHit hit = detectChallenge(page);
+                if (hit != null) {
+                    log.warn("评价采集疑似命中{}（展开动作={}, 仅 {} 条），等待人工处理后重采一次: {}",
+                            hit.type().label(), payload.opened(), payload.total(), safeUrl(page.url()));
+                    handleHumanChallenge(page, hit, taskOptions);
+                    collectReviews(page, detail, limit, taskOptions, true);
+                    return;
+                }
+            }
+
             if (!reviews.isEmpty()) {
                 detail.setReviews(reviews);
             }
@@ -931,6 +975,13 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
                 log.warn("评价采集为空: 展开动作={}, 命中 {} 条 (limit={}), 耗时 {} ms。"
                                 + "若其它商品也是 0，多半是评价区类名改版，需重新校准 extract-reviews.js",
                         payload.opened(), payload.total(), limit, cost);
+                return;
+            }
+            if (suspicious) {
+                // 展开成功却只有个位数：不是成功，别再打 info 让人误以为采全了
+                log.warn("评价采集条数异常偏少: 取 {} 条 / 命中 {} 条（展开动作={}, limit={}, 耗时 {} ms）。"
+                                + "若人工解除校验后依旧如此，需重新校准 extract-reviews.js 的容器选择器",
+                        reviews.size(), payload.total(), payload.opened(), limit, cost);
                 return;
             }
             log.info("评价采集完成: 取 {} 条 / 命中 {} 条（展开动作={}, limit={}, 耗时 {} ms）",
@@ -1037,7 +1088,7 @@ public class TaobaoSiteAdapter extends AbstractSiteAdapter {
      * @param page 页面
      * @return 首个命中；全部未命中返回 {@code null}
      */
-    private ChallengeHit detectChallenge(PlaywrightPage page) {
+    protected ChallengeHit detectChallenge(PlaywrightPage page) {
         for (ChallengeDetector detector : challengeDetectors) {
             ChallengeHit hit = ChallengeGuard.detect(page.raw(), detector);
             if (hit != null) {
