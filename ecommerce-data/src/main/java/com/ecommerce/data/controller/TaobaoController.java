@@ -28,7 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
  * 塞进 query string 要逐层编码；统一 POST 后前端只需一套拼装逻辑。
  * 连「搜索」这种查询语义也用 POST，是为了不为它单独维护第二种调用方式。</p>
  *
- * <p><b>端点不在请求里</b>：接管哪台浏览器由 {@code playwright.cdp.endpoint} 决定，
+ * <p><b>端点不在请求里</b>：接管哪台浏览器由 {@code playwright.static.config.cdp.endpoint} 决定，
  * 启动期读一次。单机部署一个进程只对接一台浏览器，请求再传地址就是第二个来源。</p>
  *
  * <p>出现滑块时会原地等人工处理（{@code humanWaitSeconds}），超时返回 428 +

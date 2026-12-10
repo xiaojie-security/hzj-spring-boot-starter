@@ -21,7 +21,7 @@ import com.ecommerce.data.domain.vo.SearchVO;
  * 这条链在两个类里各占一半。</p>
  *
  * <p><b>接管哪台浏览器不在这里决定</b>：端点来自启动期配置
- * （{@code playwright.cdp.endpoint}）。单机部署一个进程只对接一台浏览器，
+ * （{@code playwright.static.config.cdp.endpoint}）。单机部署一个进程只对接一台浏览器，
  * 让请求再传一遍端点就是第二个来源。</p>
  *
  * <p>两个业务异常会穿透本层交给全局异常处理：</p>

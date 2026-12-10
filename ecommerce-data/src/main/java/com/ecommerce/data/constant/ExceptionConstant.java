@@ -837,7 +837,7 @@ public final class ExceptionConstant {
      */
     public static final String BROWSER_UNAVAILABLE =
             "浏览器不可用：请先启动带调试端口的浏览器（chrome.exe --remote-debugging-port=9222 "
-                    + "--user-data-dir=\"C:\\chrome-cdp-profile\"），并确认 playwright.cdp.endpoint 配置正确";
+                    + "--user-data-dir=\"C:\\chrome-cdp-profile\"），并确认 playwright.static.config.cdp.endpoint 配置正确";
 
     /**
      * 私有构造方法，防止实例化。
