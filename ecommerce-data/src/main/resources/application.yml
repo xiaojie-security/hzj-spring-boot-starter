@@ -1,0 +1,30 @@
+server:
+  # 服务启动端口
+  port: 8080
+  # Undertow 配置
+  undertow:
+    # 缓冲区大小：16 KB
+    buffer-size: 16384
+    # 使用直接内存缓冲区
+    direct-buffers: true
+    threads:
+      # IO 线程数量
+      io: 4
+      # Worker 工作线程数量
+      worker: 128
+  # Servlet 上下文路径
+  servlet:
+    context-path: /api/v1/ecommerce
+
+playwright:
+  # LAUNCH 自行启动浏览器；CDP 接管已登录的浏览器（单机版默认接管）
+  launch-mode: CDP
+  # 接管端点属于启动期配置，缺了应用启动即失败
+  cdp:
+    endpoint: http://127.0.0.1:9222
+    # 建连超时（毫秒）
+    timeout: 30000
+  # 启动带调试端口的浏览器，必须独立 profile，否则会复用你日常那个 Chrome：
+  # chrome.exe --remote-debugging-port=9222 --user-data-dir="C:\chrome-cdp-profile"
+  # msedge.exe --remote-debugging-port=9222 --user-data-dir="C:\edge-cdp-profile"
+  # 启动成功访问：http://127.0.0.1:9222/json/version

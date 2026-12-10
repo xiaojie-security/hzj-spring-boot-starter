@@ -1,4 +1,4 @@
-package com.hzj.ecommerce.core.taobao.entity;
+package com.hzj.ecommerce.core.taobao.domain.entity;
 
 import lombok.AllArgsConstructor;
 import lombok.Builder;
