@@ -102,7 +102,7 @@ playwright:
       # 语言环境，例如 zh-CN。注意不是 zh-CH（CH 是瑞士，无效值会让站点按默认语言渲染）
       locale: zh-CN
       # 时区，例如 Asia/Shanghai
-      timezone-id:
+      timezone-id: Asia/Shanghai
       # 设备像素比
       device-scale-factor: 1
       # 是否忽略 HTTPS 证书错误

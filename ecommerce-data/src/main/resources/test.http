@@ -11,9 +11,9 @@ Content-Type: application/json
   "pageNo": 1,
   "humanWaitSeconds": 90,
   "export": {
-    "enabled": false,
+    "enabled": true,
     "format": "EXCEL",
-    "path": "D:/导出"
+    "path": ""
   }
 }
 
@@ -31,7 +31,7 @@ Content-Type: application/json
   "export": {
     "enabled": true,
     "format": "xlsx",
-    "path": "D:/导出"
+    "path": ""
   }
 }
 
@@ -44,18 +44,19 @@ Content-Type: application/json
 {
   "keyword": "耳机",
   "startPage": 1,
-  "endPage": 2,
+  "endPage": 1,
   "pageIntervalMs": 2000,
   "humanWaitSeconds": 90,
-  "fetchReviews": false,
-  "fetchParams": false,
-  "fetchDescImages": false,
+  "fetchReviews": true,
+  "reviewLimit": -1,
+  "fetchParams": true,
+  "fetchDescImages": true,
   "detailRetries": 0,
   "detailIntervalMs": 800,
   "export": {
     "enabled": true,
     "format": "EXCEL",
-    "path": "D:/导出/耳机-列表详情.xlsx"
+    "path": ""
   }
 }
 
