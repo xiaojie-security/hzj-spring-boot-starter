@@ -16,31 +16,128 @@ server:
   servlet:
     context-path: /api/v1/ecommerce
 
+# ============================================================================
+# Playwright 配置
+#
+# 结构对应两个配置实体，一一映射，新增字段无需改 Provider：
+#   playwright.static.config  -> PlaywrightStaticConfig（启动期，读一次）
+#   playwright.runtime.config -> PlaywrightRuntimeConfig（每次建 Context/页面时读）
+#
+# 单机版默认 CDP 模式：接管一台已登录的浏览器，端点启动期读一次。
+# 注意 CDP 与 LAUNCH 两类参数不通用，下面逐项标注了生效条件。
+# ============================================================================
 playwright:
+  # --------------------------------------------------------------------------
+  # 启动期静态配置
+  # --------------------------------------------------------------------------
   static:
     config:
-      # LAUNCH 自行启动浏览器；CDP 接管已登录的浏览器（单机版默认接管）
+      # 启动模式（枚举：LAUNCH 自行启动 / CDP 接管已登录浏览器）
+      # 单机版默认 CDP；两种模式参数错配在启动期即失败，不会静默降级
       launch-mode: CDP
-      # 接管端点属于启动期配置，缺了应用启动即失败
-      cdp:
-        endpoint: http://127.0.0.1:9222
-        # 建连超时（毫秒）
+
+      # LAUNCH 模式专用参数（当前 CDP 模式下整段忽略，仅 launch.timeout 例外）
+      # 切到 LAUNCH 后才生效，保留在这里便于一键切换
+      launch:
+        # 浏览器内核（枚举：CHROMIUM / FIREFOX / WEBKIT）
+        browser-type: CHROMIUM
+        # 是否无头模式；有头便于人工拖滑块
+        headless: true
+        # 浏览器通道，例如 chrome / msedge；留空用 Playwright 自带内核
+        channel:
+        # 自定义浏览器可执行文件路径；留空用 Playwright 自带内核
+        executable-path:
+        # 已下载内核的目录（对应环境变量 PLAYWRIGHT_BROWSERS_PATH）
+        browsers-path:
+        # 是否允许驱动自动下载内核
+        download-browser: false
+        # 每步操作减速毫秒数，调试用，默认 0
+        slow-mo: 0
+        # 页面默认超时（毫秒）。两种模式共用：CDP 模式下 launch.* 其余字段忽略，
+        # 但本项仍是页面操作的统一超时（runtime.navigation-timeout=0 时回退到这里）
         timeout: 30000
+        # 浏览器启动参数列表，例如 --no-sandbox
+        args: []
+        # 浏览器级代理（server 为空则不使用）
+        proxy:
+          server:
+          username:
+          password:
+          # 不走代理的地址，逗号分隔
+          bypass:
+
+      # CDP 接管参数（仅 launch-mode=CDP 时生效）
+      cdp:
+        # 调试端点，缺了启动即失败
+        # 启动带调试端口的浏览器（必须独立 profile，否则会复用日常那个 Chrome）：
+        #   chrome.exe --remote-debugging-port=9222 --user-data-dir="C:\chrome-cdp-profile"
+        #   msedge.exe --remote-debugging-port=9222 --user-data-dir="C:\edge-cdp-profile"
+        # 启动成功访问 http://127.0.0.1:9222/json/version 验证
+        endpoint: http://127.0.0.1:9222
+        # 建连超时（毫秒），跨公网隧道握手慢于本机，不要给太短；非正数按 30000 处理
+        timeout: 30000
+        # 连接 CDP 端点时附加的 HTTP 头（需要鉴权的远程调试代理才用），格式 key: value
+        headers: {}
+
+  # --------------------------------------------------------------------------
+  # 运行时配置
+  #
+  # CDP 模式复用被接管浏览器的现有 Context，因此【Context 级】参数
+  # （viewport / user-agent / locale / timezone-id / device-scale-factor /
+  #  ignore-https-errors / java-script-enabled / accept-downloads /
+  #  storage-state-path / runtime.proxy）在 CDP 下不生效——登录态与上下文参数
+  # 都来自客户那个浏览器本身。只有【页面级】参数
+  # （wait-until / navigation-timeout / max-snapshot-elements / safe-mode）在两种模式下都生效。
+  # --------------------------------------------------------------------------
   runtime:
     config:
+      # --- Context 级：仅 LAUNCH 模式生效，CDP 下忽略 ---
       viewport:
+        # 是否固定视口尺寸
         enabled: true
-      # 中文（简体，中国）
+        width: 1280
+        height: 720
+      # 自定义 User-Agent；留空用浏览器默认
+      user-agent:
+      # 语言环境，例如 zh-CN。注意不是 zh-CH（CH 是瑞士，无效值会让站点按默认语言渲染）
       locale: zh-CN
+      # 时区，例如 Asia/Shanghai
+      timezone-id:
+      # 设备像素比
+      device-scale-factor: 1
+      # 是否忽略 HTTPS 证书错误
+      ignore-https-errors: false
+      # 是否允许执行页面 JS；关掉会让依赖 JS 渲染的采集失效
+      java-script-enabled: true
+      # 是否允许下载
+      accept-downloads: true
+      # storageState 登录态文件路径（含 HttpOnly cookie），按密钥对待勿提交版本库。
+      # CDP 模式下忽略：登录态来自被接管的浏览器本身
+      storage-state-path:
+      # 任务级代理，覆盖浏览器级；server 为空则不使用
+      proxy:
+        server:
+        username:
+        password:
+        bypass:
 
-  # 启动带调试端口的浏览器，必须独立 profile，否则会复用你日常那个 Chrome：
-  # chrome.exe --remote-debugging-port=9222 --user-data-dir="C:\chrome-cdp-profile"
-  # msedge.exe --remote-debugging-port=9222 --user-data-dir="C:\edge-cdp-profile"
-  # 启动成功访问：http://127.0.0.1:9222/json/version
+      # --- 页面级：CDP 与 LAUNCH 两种模式都生效 ---
+      # 导航等待策略（枚举：LOAD / DOMCONTENTLOADED / NETWORKIDLE / COMMIT）
+      wait-until: LOAD
+      # 导航超时（毫秒）；0 表示回退到 static.config.launch.timeout
+      navigation-timeout: 0
+      # 结构化快照最多保留的元素数，控制单次返回体积
+      max-snapshot-elements: 300
+      # 安全模式：开启后点击支付/提交/删除类元素会被拦截，默认 false
+      safe-mode: false
 
-  # 任务通知：出现滑块（captcha）、等待人工超时、分页失败、重试失败时通知谁。
-  # 滑块只能由坐在这台机器前的人拖，所以单机版用桌面弹窗；无图形界面时自动降级为日志。
+  # --------------------------------------------------------------------------
+  # 任务通知
+  # 触发时机：检出滑块（开始等待前）、等待人工超时、分页失败、重试失败
+  # 滑块只能由坐在这台机器前的人拖，所以单机版用桌面弹窗；无图形界面时自动降级为日志
+  # --------------------------------------------------------------------------
   notifier:
     enabled: true
+    # 渠道（枚举：DESKTOP 系统托盘弹窗 / LOG 只写日志）
     channel: DESKTOP
     title: 淘宝采集

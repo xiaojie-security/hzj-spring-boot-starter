@@ -5,8 +5,10 @@ import com.ecommerce.data.properties.PlaywrightStaticProperties;
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
 import com.hzj.playwright.provider.PlaywrightStaticConfigProvider;
 import com.hzj.playwright.provider.entity.BrowserLaunchMode;
+import com.hzj.playwright.provider.entity.BrowserType;
 import com.hzj.playwright.provider.entity.PlaywrightRuntimeConfig;
 import com.hzj.playwright.provider.entity.PlaywrightStaticConfig;
+import com.hzj.playwright.provider.entity.WaitUntil;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -61,6 +63,28 @@ class PlaywrightPropertiesBindingTest {
         assertEquals("zh-CN", config.getLocale());
         assertNotNull(config.getViewport());
         assertTrue(config.getViewport().isEnabled());
+        assertEquals(1280, config.getViewport().getWidth());
+        assertEquals(720, config.getViewport().getHeight());
+    }
+
+    @Test
+    @DisplayName("补全的枚举项绑定正确：wait-until / browser-type")
+    void enumFieldsBindCorrectly() {
+        // wait-until 是页面级参数，CDP 下仍生效，枚举写错会在绑定期直接失败
+        assertEquals(WaitUntil.LOAD, runtimeProperties.getConfig().getWaitUntil());
+        // launch.* 在 CDP 下不生效，但绑定本身仍发生，切 LAUNCH 时直接用
+        assertEquals(BrowserType.CHROMIUM, staticProperties.getConfig().getLaunch().getBrowserType());
+    }
+
+    @Test
+    @DisplayName("页面级数值项与空 proxy 绑定不破坏启动")
+    void pageLevelAndOptionalFieldsBind() {
+        PlaywrightRuntimeConfig config = runtimeProperties.getConfig();
+        assertEquals(300, config.getMaxSnapshotElements());
+        assertEquals(0.0, config.getNavigationTimeout());
+        // proxy 配了 server 为空的节点，getProxy() 非 null 但 hasText(server)=false，链路应跳过
+        assertNotNull(config.getProxy());
+        assertEquals(false, config.isSafeMode());
     }
 
     @Test
