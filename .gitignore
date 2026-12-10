@@ -33,3 +33,6 @@ replay_pid*
 
 # Maven deploy 生成的模块本地仓库
 **/maven-repository/
+
+# AI 工作日志：属于本地上下文，不入版本库
+.workbuddy/
