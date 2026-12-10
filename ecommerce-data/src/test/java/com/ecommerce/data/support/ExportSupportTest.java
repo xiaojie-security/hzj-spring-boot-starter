@@ -1,6 +1,6 @@
 package com.ecommerce.data.support;
 
-import com.ecommerce.data.dto.ExportConfig;
+import com.ecommerce.data.domain.dto.ExportConfig;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 

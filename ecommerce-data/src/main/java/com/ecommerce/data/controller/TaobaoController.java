@@ -1,14 +1,14 @@
 package com.ecommerce.data.controller;
 
-import com.ecommerce.data.dto.DetailRequest;
-import com.ecommerce.data.dto.PagesDetailRequest;
-import com.ecommerce.data.dto.PagesRequest;
-import com.ecommerce.data.dto.SearchRequest;
+import com.ecommerce.data.domain.dto.DetailRequest;
+import com.ecommerce.data.domain.dto.PagesDetailRequest;
+import com.ecommerce.data.domain.dto.PagesRequest;
+import com.ecommerce.data.domain.dto.SearchRequest;
 import com.ecommerce.data.service.TaobaoService;
-import com.ecommerce.data.vo.DetailVO;
-import com.ecommerce.data.vo.PagesDetailVO;
-import com.ecommerce.data.vo.PagesVO;
-import com.ecommerce.data.vo.SearchVO;
+import com.ecommerce.data.domain.vo.DetailVO;
+import com.ecommerce.data.domain.vo.PagesDetailVO;
+import com.ecommerce.data.domain.vo.PagesVO;
+import com.ecommerce.data.domain.vo.SearchVO;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.PostMapping;
