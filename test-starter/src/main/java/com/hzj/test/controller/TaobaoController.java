@@ -15,7 +15,6 @@ import com.hzj.playwright.core.entity.PlaywrightPageTaskOptions;
 import com.hzj.playwright.core.entity.PlaywrightTaskOptions;
 import com.hzj.playwright.core.notifier.TaskNotifier;
 import com.hzj.playwright.exception.HumanChallengeException;
-import com.hzj.playwright.provider.entity.CdpConfig;
 import com.hzj.test.dto.DetailRequest;
 import com.hzj.test.dto.PagesDetailRequest;
 import lombok.RequiredArgsConstructor;
@@ -78,16 +77,14 @@ public class TaobaoController {
     /**
      * 单页搜索：出现滑块时通知并原地等人工拖动，解开后继续。
      *
-     * <p>{@code launchMode=CDP} 时 {@code cdpEndpoint} 必填，例如
-     * {@code http://127.0.0.1:9222} 或客户机的隧道地址 {@code http://tunnel:19223}。</p>
+     * <p>接管哪台浏览器由 {@code playwright.cdp.endpoint} 决定，请求里不再传端点。</p>
      */
     @GetMapping("/search")
     public Object search(@RequestParam("keyword") String keyword,
                          @RequestParam(value = "pageNo", defaultValue = "1") int pageNo,
                          @RequestParam(value = "humanWaitSeconds",
-                                 defaultValue = "" + DEFAULT_HUMAN_WAIT_SECONDS) long humanWaitSeconds,
-                         @RequestParam(value = "cdpEndpoint", required = false) String cdpEndpoint) {
-        PlaywrightTaskOptions options = taskOptions(humanWaitSeconds, cdpEndpoint);
+                                 defaultValue = "" + DEFAULT_HUMAN_WAIT_SECONDS) long humanWaitSeconds) {
+        PlaywrightTaskOptions options = taskOptions(humanWaitSeconds);
         try {
             List<TaobaoItem> items = siteAdapter.search(keyword, pageNo, options);
             log.info("淘宝搜索完成: keyword={}, pageNo={}, size={}", keyword, pageNo, items.size());
@@ -113,15 +110,14 @@ public class TaobaoController {
                         @RequestParam(value = "stopOnEmptyPage", defaultValue = "true") boolean stopOnEmptyPage,
                         @RequestParam(value = "humanWaitSeconds", defaultValue = "90") long humanWaitSeconds,
                         @RequestParam(value = "exportPath", defaultValue = "false") boolean exportPath,
-                        @RequestParam(value = "exportDir", required = false) String exportDir,
-                        @RequestParam(value = "cdpEndpoint", required = false) String cdpEndpoint
+                        @RequestParam(value = "exportDir", required = false) String exportDir
                         ) {
         PlaywrightPageTaskOptions pageOptions = PlaywrightPageTaskOptions.builder()
                 .startPage(startPage)
                 .endPage(endPage)
                 .pageInterval(pageIntervalMs)
                 .stopOnEmptyPage(stopOnEmptyPage)
-                .taskOptions(taskOptions(humanWaitSeconds, cdpEndpoint))
+                .taskOptions(taskOptions(humanWaitSeconds))
                 .build();
         PaginationResult<TaobaoItem> result = siteAdapter.searchPages(keyword, pageOptions);
         log.info("淘宝分页完成: keyword={}, {}~{}, completed={}, size={}, 断点={}",
@@ -156,7 +152,7 @@ public class TaobaoController {
      * 分页采集列表，并对每项补采详情（一次调用拿到「列表 + 详情」）。
      *
      * <p><b>为什么是 POST + JSON body</b>：这里一开详情就有十几个开关，且
-     * {@code cdpEndpoint} 带 {@code ://}、{@code keyword} 还可能含空格与中文，
+     * {@code exportDir} 带 Windows 反斜杠、{@code keyword} 还可能含空格与中文，
      * 塞进 query string 需要逐层编码，每加一个开关都得改接口签名。放进 body 后
      * 这些都是普通字符，未传的字段自动取 {@link PagesDetailRequest} 上的默认值。</p>
      *
@@ -194,7 +190,7 @@ public class TaobaoController {
                 .endPage(request.getEndPage())
                 .pageInterval(request.getPageIntervalMs())
                 .stopOnEmptyPage(request.isStopOnEmptyPage())
-                .taskOptions(taskOptions(request.getHumanWaitSeconds(), request.getCdpEndpoint()))
+                .taskOptions(taskOptions(request.getHumanWaitSeconds()))
                 .build();
         TaobaoDetailOptions detailOptions = TaobaoDetailOptions.builder()
                 .fetchReviews(request.isFetchReviews())
@@ -276,7 +272,7 @@ public class TaobaoController {
         TaobaoDetail item;
         try {
             item = siteAdapter.detail(target,
-                    taskOptions(request.getHumanWaitSeconds(), request.getCdpEndpoint()),
+                    taskOptions(request.getHumanWaitSeconds()),
                     TaobaoDetailOptions.builder()
                             .fetchReviews(request.isFetchReviews())
                             .reviewLimit(request.getReviewLimit())
@@ -333,22 +329,17 @@ public class TaobaoController {
     }
 
     /**
-     * 构造本次任务选项：人工等待 + CDP 端点。
+     * 构造本次任务选项：只剩人工等待，接管端点已归启动期配置。
      *
-     * <p>端点是任务级参数，用 {@code toBuilder()} 叠在人工接管选项上，
-     * 这样两个设置互不覆盖。为空表示不接管 —— {@code launchMode=CDP} 时会在建连前报错。</p>
+     * <p>端点不再由请求决定，「连哪台浏览器」在应用启动时就定死了。</p>
      *
      * @param humanWaitSeconds 人工等待秒数，小于等于 0 表示不等待
-     * @param cdpEndpoint      CDP 端点，可为空
      * @return 任务选项
      */
-    private PlaywrightTaskOptions taskOptions(long humanWaitSeconds, String cdpEndpoint) {
-        PlaywrightTaskOptions options = humanWaitSeconds > 0
+    private PlaywrightTaskOptions taskOptions(long humanWaitSeconds) {
+        return humanWaitSeconds > 0
                 ? PlaywrightTaskOptions.humanWait(Duration.ofSeconds(humanWaitSeconds), notifier)
                 : PlaywrightTaskOptions.defaults();
-        return StringUtils.hasText(cdpEndpoint)
-                ? options.toBuilder().cdp(CdpConfig.of(cdpEndpoint.trim())).build()
-                : options;
     }
 
     /**

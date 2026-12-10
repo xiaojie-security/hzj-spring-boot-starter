@@ -44,25 +44,28 @@ Starter 支持直接接管用户手动打开的 Chrome：
 chrome.exe --remote-debugging-port=9222 --user-data-dir=C:\tmp\chrome-cdp
 ```
 
-在弹出的窗口里人工登录淘宝，然后在 `application.yml` 里把启动模式切到 CDP：
+在弹出的窗口里人工登录淘宝，然后在 `application.yml` 里把启动模式切到 CDP，并把端点写进去：
 
 ```yaml
 playwright:
   launch-mode: CDP
+  cdp:
+    endpoint: http://127.0.0.1:9222
+    timeout: 30000
 ```
 
-端点**不写在配置文件里**，每次请求用 `cdpEndpoint` 参数传：
+端点属于**启动期配置**，请求里不再传：
 
 ```bash
-curl "http://127.0.0.1:8088/taobao/search?keyword=耳机&cdpEndpoint=http://127.0.0.1:9222"
+curl "http://127.0.0.1:8088/taobao/search?keyword=耳机"
 ```
 
-`launch-mode` 是唯一模式开关，端点只从任务来：
+`launch-mode` 是唯一模式开关，参数与模式错配一律**启动即失败**（`AbstractBrowserManager#validate`）：
 
-- `launch-mode: CDP`：必须传 `cdpEndpoint`，没传会在建连前直接报错，不会退化成在本机悄悄开一个浏览器；
-- `launch-mode: LAUNCH`（默认）：自行启动浏览器，此时传了 `cdpEndpoint` 会被拒绝，而不是静默忽略。
+- `launch-mode: CDP`：必须给 `cdp.endpoint`，没给直接启动失败，不会退化成在本机悄悄开一个浏览器；
+- `launch-mode: LAUNCH`（默认）：自行启动浏览器，此时给了 `cdp.endpoint` 会被拒绝，而不是静默忽略。
 
-这样同一个进程可以按请求接管不同客户机——每个端点复用一条连接，端点之间互不干扰。
+端点只在一处声明的好处是它永远只有一个来源。多客户机（每台一个隧道端口）需要的是上层会话表——按 `sessionId` 解析出该会话的回环端口，再构造 `CdpConfig` 交给启动期配置，而不是把端点塞回每个请求。
 
 几点关键语义：
 
@@ -291,7 +294,7 @@ playwright:
 ```bash
 curl -X POST http://localhost:8088/taobao/detail \
   -H "Content-Type: application/json" \
-  -d '{"itemId":"1077813198009","cdpEndpoint":"http://127.0.0.1:9222","exportPath":true,"exportDir":"D:/导出"}'
+  -d '{"itemId":"1077813198009","exportPath":true,"exportDir":"D:/导出"}'
 ```
 
 - `url` 与 `itemId` 二选一，`itemId` 优先；`url` 必须含 `id=数字`，否则入口直接拒绝

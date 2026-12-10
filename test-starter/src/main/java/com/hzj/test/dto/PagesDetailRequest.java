@@ -6,8 +6,8 @@ import lombok.Data;
  * 「分页 + 逐项详情」组合采集请求体。
  *
  * <p>参数拆成 query string 时有三个实际问题：详情模式一开，参数就有十来个，
- * {@code keyword} 里的空格、{@code +}、中文需要逐层编码；{@code cdpEndpoint}、
- * {@code exportDir} 这类值带 {@code ://} 与 Windows 反斜杠，塞进 URL 容易出错；
+ * {@code keyword} 里的空格、{@code +}、中文需要逐层编码；{@code exportDir}
+ * 这类值带 Windows 反斜杠，塞进 URL 容易出错；
  * 而且每加一个开关都要改动接口签名。改用 JSON body 后这些问题一并消失，
  * 字段不传即取默认值（Jackson 只覆盖请求体里出现的字段）。</p>
  *
@@ -108,11 +108,6 @@ public class PagesDetailRequest {
      * 出现人机校验时等待人工处理的秒数；小于等于 0 表示不等待，默认 90。
      */
     private long humanWaitSeconds = DEFAULT_HUMAN_WAIT_SECONDS;
-
-    /**
-     * 本次任务要接管的 CDP 端点，例如 {@code http://127.0.0.1:9222}；为空表示不接管。
-     */
-    private String cdpEndpoint;
 
     /**
      * 是否把「列表 + 详情」导出成 Excel，默认 false。

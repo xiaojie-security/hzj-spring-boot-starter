@@ -45,11 +45,6 @@ public class DetailRequest {
     private long humanWaitSeconds = DEFAULT_HUMAN_WAIT_SECONDS;
 
     /**
-     * 本次任务要接管的 CDP 端点，例如 {@code http://127.0.0.1:19223}；为空表示不接管。
-     */
-    private String cdpEndpoint;
-
-    /**
      * 是否采集用户评价（总数 / 好评率 / 标签 / 正文），默认 false。
      *
      * <p>评价区要滚动加载，单条约 +2~4 秒。这是验证三个扩展区域最方便的地方：

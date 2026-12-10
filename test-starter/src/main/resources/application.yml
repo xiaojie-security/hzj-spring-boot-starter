@@ -6,9 +6,15 @@ spring:
     name: test-starter
 
 playwright:
-  # 启动模式：LAUNCH（Starter 自行启动，默认）或 CDP（接管用户已登录的浏览器）
-  # CDP 模式下端点不写在配置文件里：每次请求用 cdpEndpoint 参数传，隧道地址也可以
+  # 启动模式：LAUNCH（Starter 自行启动，默认）或 CDP（接管已登录的浏览器）
   launch-mode: CDP
+  # CDP 模式下 endpoint 必填，缺了应用启动即失败（AbstractBrowserManager#validate）
+  cdp:
+    # 本机浏览器 / 隧道在服务端那一侧的回环端口，写法一致
+    endpoint: http://127.0.0.1:9222
+    # 建连超时（毫秒）；跨公网隧道握手慢，别调太小
+    timeout: 30000
+  # 启动带调试端口的浏览器（必须独立 profile，否则会复用你日常那个 Chrome）
   # chrome.exe --remote-debugging-port=9222 --user-data-dir="C:\chrome-cdp-profile"
   # msedge.exe --remote-debugging-port=9222 --user-data-dir="C:\edge-cdp-profile"
   # 启动成功访问：http://127.0.0.1:9222/json/version
