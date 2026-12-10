@@ -45,12 +45,18 @@ public class PlaywrightConfiguration {
      * 启动期静态配置：读取一次，供 Playwright 实例与 BrowserManager 共享。
      *
      * <p>{@code browsersPath} 字段在此处决定驱动从哪个目录读取已下载的内核。</p>
+     *
+     * <p>这里立刻校验模式与端点是否自洽。{@link BrowserManager} 是 {@code @Lazy} 的
+     * （避免启动时就创建驱动），校验若只放在它的构造器里，「CDP 缺端点」就要等到第一次注入
+     * 才暴露。校验只读配置对象，不碰浏览器，因此放在非惰性 Bean 上是安全的。</p>
      */
     @Bean
     @ConditionalOnMissingBean(PlaywrightStaticConfig.class)
     public PlaywrightStaticConfig playwrightStaticConfig(PlaywrightStaticConfigProvider staticProvider) {
         PlaywrightStaticConfig config = staticProvider.getConfig();
-        return config == null ? new PlaywrightStaticConfig() : config;
+        PlaywrightStaticConfig resolved = config == null ? new PlaywrightStaticConfig() : config;
+        AbstractBrowserManager.validate(resolved);
+        return resolved;
     }
 
     @Bean(name = AbstractBrowserManager.PLAYWRIGHT_BEAN_NAME, destroyMethod = "close")
