@@ -1,0 +1,84 @@
+### 单机版采集接口
+### 全部 POST + JSON body，响应统一为 {code, msg, data}，data 是对应的 VO。
+### 接管哪台浏览器由 application.yml 的 playwright.cdp.endpoint 决定，请求里没有端点。
+
+### 1. 单页搜索
+POST http://127.0.0.1:8080/api/v1/ecommerce/taobao/search
+Content-Type: application/json
+
+{
+  "keyword": "耳机",
+  "pageNo": 1,
+  "humanWaitSeconds": 90,
+  "export": {
+    "enabled": false,
+    "format": "EXCEL",
+    "path": "D:/导出"
+  }
+}
+
+### 2. 分页采集列表
+POST http://127.0.0.1:8080/api/v1/ecommerce/taobao/pages
+Content-Type: application/json
+
+{
+  "keyword": "耳机",
+  "startPage": 1,
+  "endPage": 3,
+  "pageIntervalMs": 2000,
+  "stopOnEmptyPage": true,
+  "humanWaitSeconds": 90,
+  "export": {
+    "enabled": true,
+    "format": "xlsx",
+    "path": "D:/导出"
+  }
+}
+
+### 3. 列表 + 详情
+### 扩展页签三个开关默认全关：fetchReviews 约 +2~4 秒，fetchParams 约 +1~2 秒，
+### fetchDescImages 固定 +6 秒以上。
+POST http://127.0.0.1:8080/api/v1/ecommerce/taobao/pages-detail
+Content-Type: application/json
+
+{
+  "keyword": "耳机",
+  "startPage": 1,
+  "endPage": 2,
+  "pageIntervalMs": 2000,
+  "humanWaitSeconds": 90,
+  "fetchReviews": false,
+  "fetchParams": false,
+  "fetchDescImages": false,
+  "detailRetries": 0,
+  "detailIntervalMs": 800,
+  "export": {
+    "enabled": true,
+    "format": "EXCEL",
+    "path": "D:/导出/耳机-列表详情.xlsx"
+  }
+}
+
+### 4. 单个商品详情（itemId 与 url 二选一，同时给出时以 itemId 为准）
+POST http://127.0.0.1:8080/api/v1/ecommerce/taobao/detail
+Content-Type: application/json
+
+{
+  "itemId": "1077813198009",
+  "humanWaitSeconds": 90,
+  "fetchReviews": false,
+  "reviewLimit": 20,
+  "fetchParams": false,
+  "fetchDescImages": false,
+  "export": {
+    "enabled": false,
+    "format": "JSON",
+    "path": "D:/导出"
+  }
+}
+
+### 5. 参数不合法时的响应（进浏览器之前就失败，HTTP 400）
+POST http://127.0.0.1:8080/api/v1/ecommerce/taobao/detail
+Content-Type: application/json
+
+{}
