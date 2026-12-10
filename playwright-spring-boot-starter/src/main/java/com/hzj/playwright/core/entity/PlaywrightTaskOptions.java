@@ -2,7 +2,6 @@ package com.hzj.playwright.core.entity;
 
 import com.hzj.playwright.core.enums.FailureStrategy;
 import com.hzj.playwright.core.notifier.TaskNotifier;
-import com.hzj.playwright.provider.entity.CdpConfig;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -12,23 +11,19 @@ import java.time.Duration;
 import java.util.Objects;
 
 /**
- * 任务级执行选项：一次 {@code execute} / {@code run} / {@code open} 的失败处理策略
- * 与「这次连哪个浏览器」。
+ * 任务级执行选项：一次 {@code execute} / {@code run} / {@code open} 的失败处理策略。
  *
  * <p>与 {@code PlaywrightRuntimeConfig} 的区别：运行时配置描述「浏览器怎么开」
- * （视口、语言、登录态等），每个任务会重新读取；任务选项描述「这次任务失败怎么办」
- * 以及「这次连哪台浏览器」，只对当前这一次调用生效，因此不同任务可以用完全不同的
- * 通知渠道、重试预算与 CDP 端点。</p>
+ * （视口、语言、登录态等），每个任务会重新读取；任务选项描述「这次任务失败怎么办」，
+ * 只对当前这一次调用生效，因此不同任务可以用完全不同的通知渠道与重试预算。</p>
  *
- * <p>参数分两组：</p>
- * <ul>
- *     <li>失败处理：{@code notifier} / {@code failureStrategy} / {@code maxRetries} /
- *         {@code retryInterval} / {@code humanWaitMillis}；</li>
- *     <li>连接选址：{@code cdp}，复用 provider 层的 {@link CdpConfig}，
- *         端点 / 超时 / 附加请求头都在里面。<b>是否使用它由
- *         {@code PlaywrightStaticConfig.launchMode} 决定</b>：CDP 模式下必须提供，
- *         LAUNCH 模式下提供了会被拒绝；<b>连接本身按端点复用，不随任务创建和销毁</b>。</li>
- * </ul>
+ * <p><b>这里不描述「连哪台浏览器」</b>：接管哪个端点是启动期配置
+ * （{@code PlaywrightStaticConfig.cdp}）的事。一个进程只对接一台浏览器时，端点在每个请求里
+ * 再传一遍只会多出第二个来源；多客户机场景由上层会话表按 {@code sessionId} 解析出回环端口，
+ * 再构造启动期配置，同样不走任务选项。</p>
+ *
+ * <p>参数只有失败处理这一组：{@code notifier} / {@code failureStrategy} / {@code maxRetries} /
+ * {@code retryInterval} / {@code humanWaitMillis}。</p>
  *
  * <p>{@code humanWaitMillis} —— 出现验证码 / 滑块时原地等待人工处理的时长；
  * 大于 0 时走「暂停 → 通知 → 人工处理 → 继续」，与重试互斥。</p>
@@ -83,45 +78,12 @@ public class PlaywrightTaskOptions {
     private long humanWaitMillis = 0L;
 
     /**
-     * 本次任务要接管的 CDP 配置，为空表示不接管。
-     *
-     * <p>只有在 {@code launchMode=CDP} 时才允许非空：此时它是必填项，缺了会在建连前
-     * 直接报错，不会退化成「在本机悄悄开一个无头浏览器」。
-     * {@code launchMode=LAUNCH} 时传了会抛异常，避免端点被静默忽略。</p>
-     *
-     * <p>同一个端点在整个进程内复用一条连接，所以这里传不同地址就能按请求接管不同客户机。</p>
-     */
-    private CdpConfig cdp;
-
-    /**
      * 默认选项：中断、不重试、不通知。
      *
      * @return 默认选项
      */
     public static PlaywrightTaskOptions defaults() {
         return PlaywrightTaskOptions.builder().build();
-    }
-
-    /**
-     * 接管指定 CDP 配置，失败即中止。
-     *
-     * <p>要求应用的 {@code launchMode=CDP}，否则执行时会被拒绝。</p>
-     *
-     * @param cdp CDP 配置，可为空（为空等价于没指定端点）
-     * @return 任务选项
-     */
-    public static PlaywrightTaskOptions cdp(CdpConfig cdp) {
-        return PlaywrightTaskOptions.builder().cdp(cdp).build();
-    }
-
-    /**
-     * 只给端点接管浏览器，超时取默认 30 秒。
-     *
-     * @param endpoint 调试地址，例如 {@code http://10.1.2.3:19223}
-     * @return 任务选项
-     */
-    public static PlaywrightTaskOptions cdp(String endpoint) {
-        return cdp(CdpConfig.of(endpoint));
     }
 
     /**
@@ -224,18 +186,6 @@ public class PlaywrightTaskOptions {
      */
     public long getHumanWaitMillis() {
         return Math.max(0, humanWaitMillis);
-    }
-
-    /**
-     * 本次任务是否给出了可用的 CDP 端点。
-     *
-     * <p>{@code cdp} 非空但端点为空时视为「没给」——这种情况由调用方报错，
-     * 不会默默退化成自行启动。</p>
-     *
-     * @return true 表示 {@code cdp} 非空且端点非空白
-     */
-    public boolean hasCdp() {
-        return cdp != null && cdp.hasEndpoint();
     }
 
     /**

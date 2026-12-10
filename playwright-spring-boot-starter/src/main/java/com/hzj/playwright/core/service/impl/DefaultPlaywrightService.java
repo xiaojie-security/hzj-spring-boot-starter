@@ -99,7 +99,7 @@ public class DefaultPlaywrightService implements PlaywrightService {
     @Override
     public PlaywrightPage open(String url, PlaywrightTaskOptions options) {
         return TaskRetrySupport.run("open", options, context -> {
-            PlaywrightPage page = browserManager.newPage(options);
+            PlaywrightPage page = browserManager.newPage();
             context.bindPage(page);
             try {
                 PlaywrightPage opened = page.open(url);

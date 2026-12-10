@@ -172,8 +172,13 @@ public abstract class AbstractBrowserManager implements BrowserManager {
     /**
      * 校验静态配置，不匹配时快速失败。
      *
-     * <p>只校验启动期能判断的部分（launchMode 非空）；端点是否存在属于任务级参数，
-     * 由 {@code DefaultBrowserManager} 在每次任务开始前校验。</p>
+     * <p>端点和启动模式同属启动期配置，因此「模式与参数是否自洽」全部在这里判定，
+     * 应用启动即失败，不必等到第一个采集任务才暴露：</p>
+     * <ul>
+     *     <li>{@code CDP} 但没给端点 —— 若放过，运行时会退化成「本机悄悄开一个无头浏览器」，
+     *         采到的数据与目标浏览器毫无关系，还不报错；</li>
+     *     <li>{@code LAUNCH} 却给了端点 —— 若静默忽略，调用方会以为接管成功了。</li>
+     * </ul>
      *
      * @param config 启动期静态配置
      */
@@ -183,11 +188,22 @@ public abstract class AbstractBrowserManager implements BrowserManager {
         if (mode == null) {
             throw new PlaywrightStarterException("Playwright 启动模式 launchMode 不能为空，可选值: LAUNCH / CDP");
         }
+        CdpConfig cdp = source.resolveCdp();
         if (mode == BrowserLaunchMode.CDP) {
+            if (!cdp.hasEndpoint()) {
+                throw new PlaywrightStarterException("启动模式为 CDP 时必须提供端点："
+                        + "请设置 PlaywrightStaticConfig.cdp.endpoint（例如 http://127.0.0.1:9222，"
+                        + "或隧道在服务端那一侧的回环端口 http://127.0.0.1:19223）");
+            }
             LaunchConfig launch = source.resolveLaunch();
             if (hasText(launch.getChannel()) || hasText(launch.getExecutablePath())) {
                 log.warn("validate 启动模式为 CDP，launch.channel / launch.executablePath 将被忽略");
             }
+            return;
+        }
+        if (cdp.hasEndpoint()) {
+            throw new PlaywrightStarterException("启动模式为 LAUNCH，不接受 cdp.endpoint: "
+                    + cdp.getEndpoint() + "；如需接管浏览器请把 launchMode 设为 CDP");
         }
     }
 

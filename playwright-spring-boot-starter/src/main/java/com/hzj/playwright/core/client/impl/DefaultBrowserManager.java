@@ -36,17 +36,20 @@ import java.util.function.Function;
  * <p>静态配置在构造时读取一次；运行时配置在每次创建页面时读取，因此不同任务可以
  * 使用不同视口、语言与登录态。Playwright 实例由外部注入并统一管理关闭。</p>
  *
- * <p><b>连接按端点复用</b>：{@link PlaywrightTaskOptions#getCdp()} 给出了端点时，
- * 该端点对应一条独立的 {@link Browser} 连接并缓存复用，任务结束只关页面、不断连接。
- * 这样同一进程可以按请求接管不同客户机，第二个请求不必再付一次 CDP 握手成本。</p>
+ * <p><b>端点来自启动期配置</b>：接管哪台浏览器由 {@code PlaywrightStaticConfig.cdp} 决定。
+ * 一个进程只有一条 CDP 连接（自行启动模式下则只有一个浏览器进程），建好后缓存复用，
+ * 任务结束只关页面、不断连接，后续任务不必再付一次握手成本。</p>
  *
- * <p><b>模式唯一开关是 launchMode</b>：{@code CDP} 模式必须由任务传入端点，
- * {@code LAUNCH} 模式不接受端点，两者错配都在任务入口直接抛异常，
- * 不会退化成「以为在接管客户机、其实在本机自启了一个无头浏览器」。</p>
+ * <p><b>模式唯一开关是 launchMode</b>：{@code CDP} 必须在启动期给出端点，
+ * {@code LAUNCH} 不接受端点，两者错配在 {@code AbstractBrowserManager#validate} 直接抛异常，
+ * 不会退化成「以为在接管、其实在本机自启了一个无头浏览器」。</p>
  *
- * <p><b>空闲回收</b>：端点超过 30 分钟未被使用会被回收。回收在独立单线程上执行，
+ * <p><b>空闲回收</b>：连接超过 30 分钟未被使用会被回收。回收在独立单线程上执行，
  * 调用方只做异步移交；只断开 WebSocket，不会关闭被接管的浏览器
- * （实测进程与标签页均保留），客户下次调用重新握手一次即可。</p>
+ * （实测进程与标签页均保留），下次调用重新握手一次即可。</p>
+ *
+ * <p><b>为什么还留着缓存</b>：单机只有一个端点，缓存里最多一条连接。留着不是为了按端点分桶，
+ * 而是为了拿到「空闲回收」与「断线后自动重建」这两件行为。</p>
  */
 public class DefaultBrowserManager extends AbstractBrowserManager {
 
@@ -125,25 +128,19 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
         return provided == null ? new PlaywrightStaticConfig() : provided;
     }
 
-    @Override
-    public Browser getBrowser() {
-        return getBrowser(null);
-    }
-
     /**
-     * 取得本次任务要用的浏览器连接。
+     * 取得浏览器连接，首次调用时建立，之后复用。
      *
-     * <p>是否接管由 {@code launchMode} 决定，端点来自任务选项：CDP 模式按端点独立连接并复用，
-     * LAUNCH 模式自行启动。已断开的连接会被丢弃并重新建立，因此客户机重启或换网络后
-     * 无需人工干预。</p>
+     * <p>端点来自启动期配置：CDP 模式连 {@code staticConfig.cdp.endpoint}，
+     * 自行启动模式按 {@code launch} 启动。已断开的连接会被丢弃并重新建立，
+     * 因此浏览器重启或隧道重连后无需人工干预。</p>
      *
-     * @param options 任务选项，可为空（CDP 模式下为空会直接报错）
      * @return 可用连接
      */
-    public Browser getBrowser(PlaywrightTaskOptions options) {
+    @Override
+    public Browser getBrowser() {
         ensureOpen();
-        // 先校验再取缓存：模式与参数不匹配时要立刻失败，不能等到建连阶段才暴露
-        CdpConfig cdp = resolveCdp(options);
+        CdpConfig cdp = resolveCdp();
         String key = cdp == null ? LAUNCH_KEY : cdp.normalizedEndpoint();
 
         Browser cached = browsers.getIfPresent(key);
@@ -151,9 +148,9 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
             return cached;
         }
         if (cached != null) {
-            // 客户机重启或换网络后连接已失效，淘汰这条再重建
+            // 浏览器重启或隧道换网络后连接已失效，淘汰这条再重建
             browsers.invalidate(key);
-            log.warn("getBrowser 端点连接已断开，重新建立: {}", describe(key));
+            log.warn("getBrowser 连接已断开，重新建立: {}", describe(key));
         }
         return browsers.get(key, ignored -> {
             log.info("getBrowser 建立连接，端点: {}, 模式: {}",
@@ -163,33 +160,23 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
     }
 
     /**
-     * 按启动模式解析出本次任务要接管的 CDP 配置，并校验参数与模式是否自洽。
+     * 本次要接管的 CDP 配置；自行启动模式返回 {@code null}。
      *
-     * <p>两种错配都在这里快速失败，而不是静默降级：</p>
-     * <ul>
-     *     <li>{@code launchMode=CDP} 但任务没给端点 —— 若放过就会变成「本机悄悄开一个无头浏览器」，
-     *         采到的数据与客户机完全无关；</li>
-     *     <li>{@code launchMode=LAUNCH} 但任务给了端点 —— 若静默忽略，调用方会以为接管成功了。</li>
-     * </ul>
+     * <p>正常情况在构造时已被 {@link #validate} 拦下，这里的判断是防御性的：
+     * 即使有人绕过构造器改配置对象，也不会退化成「在本机悄悄开一个无头浏览器」。</p>
      *
-     * @param options 任务选项，可为空
-     * @return CDP 配置；LAUNCH 模式返回 null
+     * @return CDP 配置，LAUNCH 模式为 null
      */
-    private CdpConfig resolveCdp(PlaywrightTaskOptions options) {
-        CdpConfig cdp = options == null ? null : options.getCdp();
-        boolean provided = cdp != null && cdp.hasEndpoint();
-        if (isCdpMode()) {
-            if (!provided) {
-                throw new PlaywrightStarterException("启动模式为 CDP，本次任务必须提供 CDP 端点："
-                        + "请在 PlaywrightTaskOptions.cdp 里填 endpoint（例如隧道地址 http://host:19223）");
-            }
-            return cdp;
+    private CdpConfig resolveCdp() {
+        if (!isCdpMode()) {
+            return null;
         }
-        if (provided) {
-            throw new PlaywrightStarterException("启动模式为 LAUNCH，不接受任务级 CDP 端点: "
-                    + cdp.getEndpoint() + "；如需接管浏览器请把 launchMode 设为 CDP");
+        CdpConfig cdp = staticConfig.resolveCdp();
+        if (!cdp.hasEndpoint()) {
+            throw new PlaywrightStarterException(
+                    "启动模式为 CDP 但缺少端点：请设置 PlaywrightStaticConfig.cdp.endpoint");
         }
-        return null;
+        return cdp;
     }
 
     /**
@@ -205,8 +192,8 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
      * <p>CDP 模式下必须复用被接管浏览器的现有上下文（通常是默认上下文），
      * 否则新建的隔离上下文拿不到用户手工登录的 cookie 与验证票据。</p>
      */
-    private BrowserContext resolveContext(PlaywrightTaskOptions options, PlaywrightRuntimeConfig runtimeConfig) {
-        Browser current = getBrowser(options);
+    private BrowserContext resolveContext(PlaywrightRuntimeConfig runtimeConfig) {
+        Browser current = getBrowser();
         if (!isCdpMode()) {
             return current.newContext(buildContextOptions(runtimeConfig));
         }
@@ -222,32 +209,12 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
 
     @Override
     public BrowserContext newContext() {
-        return resolveContext(null, runtimeConfigProvider.getConfig());
-    }
-
-    /**
-     * 新建上下文，按本次任务的端点选址。
-     *
-     * @param options 任务选项，可为空
-     * @return 上下文
-     */
-    public BrowserContext newContext(PlaywrightTaskOptions options) {
-        return resolveContext(options, runtimeConfigProvider.getConfig());
+        return resolveContext(runtimeConfigProvider.getConfig());
     }
 
     @Override
     public PlaywrightPage newPage() {
-        return createPage(null, runtimeConfigProvider.getConfig());
-    }
-
-    /**
-     * 新建页面，按本次任务的端点选址；调用方负责关闭。
-     *
-     * @param options 任务选项，可为空
-     * @return 页面封装
-     */
-    public PlaywrightPage newPage(PlaywrightTaskOptions options) {
-        return createPage(options, runtimeConfigProvider.getConfig());
+        return createPage(runtimeConfigProvider.getConfig());
     }
 
     @Override
@@ -265,7 +232,7 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
         Objects.requireNonNull(action, "页面任务不能为空");
         return TaskRetrySupport.run("execute", options, context -> {
             PlaywrightRuntimeConfig runtimeConfig = runtimeConfigProvider.getConfig();
-            try (PlaywrightPage page = createPage(options, runtimeConfig)) {
+            try (PlaywrightPage page = createPage(runtimeConfig)) {
                 context.bindPage(page);
                 return action.apply(page);
             }
@@ -287,7 +254,7 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
         Objects.requireNonNull(action, "页面任务不能为空");
         TaskRetrySupport.run("run", options, context -> {
             PlaywrightRuntimeConfig runtimeConfig = runtimeConfigProvider.getConfig();
-            try (PlaywrightPage page = createPage(options, runtimeConfig)) {
+            try (PlaywrightPage page = createPage(runtimeConfig)) {
                 context.bindPage(page);
                 action.accept(page);
                 return null;
@@ -298,12 +265,12 @@ public class DefaultBrowserManager extends AbstractBrowserManager {
     /**
      * 创建页面；失败时关闭已创建的上下文，异常交给 {@link TaskRetrySupport} 统一处理。
      */
-    private PlaywrightPage createPage(PlaywrightTaskOptions options, PlaywrightRuntimeConfig runtimeConfig) {
+    private PlaywrightPage createPage(PlaywrightRuntimeConfig runtimeConfig) {
         BrowserContext context = null;
         // CDP 模式下上下文属于用户的浏览器，任务结束时只能关页面，不能关上下文
         boolean ownContext = !isCdpMode();
         try {
-            context = resolveContext(options, runtimeConfig);
+            context = resolveContext(runtimeConfig);
             return new PlaywrightPage(context, context.newPage(), runtimeConfig,
                     staticConfig.resolveTimeout(), actionGuard, ownContext);
         } catch (RuntimeException e) {

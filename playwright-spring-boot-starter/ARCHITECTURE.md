@@ -125,19 +125,19 @@ com.hzj.common.provider.ConfigProvider<T>
 
 ### 3.2.1 浏览器内核来源（全部收敛在静态配置）
 
-`PlaywrightStaticConfig` 只声明启动模式，不携带端点：
+`PlaywrightStaticConfig` 同时声明启动模式与接管端点：
 
 | 模式 | 枚举值 | 静态配置参数组 | 接管参数来源 | 读取方 |
 | --- | --- | --- | --- | --- |
 | 普通启动 | `LAUNCH`（默认） | `launch`：`LaunchConfig` | 不接受 | `buildLaunchOptions()` / `launch()` |
-| CDP 接管 | `CDP` | 不读取 `launch` 的启动字段 | `PlaywrightTaskOptions.cdp`：`CdpConfig` | `connect()` |
+| CDP 接管 | `CDP` | 不读取 `launch` 的启动字段 | `cdp`：`CdpConfig` | `connect()` |
 
-**CDP 端点为什么放在任务选项而不是静态配置**：一个服务端要服务多个客户机，端点天然是请求级参数。放在启动期配置里只能固定连一台，还会和任务参数形成两份来源、两套默认值。现在 `CdpConfig` 是「接管哪台浏览器」的唯一定义，静态配置只回答「要不要自己启动」。
+**CDP 端点为什么放在静态配置**：单机部署下一个进程只对接一台浏览器，端点由配置文件或环境变量给出一次即可；放回请求参数只会多出第二个来源、两套默认值，还会引入「客户端填错地址、服务端静默连到自己」这类故障。多客户机场景需要的也不是「把端点透传到每个请求」，而是上层的会话表：按 `sessionId` 解析出该会话的回环端口，再构造 `CdpConfig` 交给静态配置。`CdpConfig` 始终是「接管哪台浏览器」的唯一定义。
 
-`DefaultBrowserManager` 在每次任务入口校验参数与模式是否自洽，两种错配都快速失败：
+模式与参数是否自洽，在**启动期**就由 `AbstractBrowserManager#validate` 判定，两种错配都直接失败：
 
-- `CDP` 模式却没给 `cdp` → 报错。若放过就会变成「在本机悄悄开一个无头浏览器」，采到的数据与客户机毫无关系；
-- `LAUNCH` 模式却给了 `cdp` → 报错。若静默忽略，调用方会以为接管成功了。
+- `CDP` 模式却没给 `cdp.endpoint` → 报错。若放过就会变成「在本机悄悄开一个无头浏览器」，采到的数据与目标浏览器毫无关系；
+- `LAUNCH` 模式却给了 `cdp.endpoint` → 报错。若静默忽略，调用方会以为接管成功了。
 
 普通模式的内核开关在 `LaunchConfig` 中，`assembly()` 只从这一处读取，不散落在系统属性或环境变量中：
 
@@ -173,18 +173,23 @@ PlaywrightStaticConfig.builder()
 
 ### 3.2.2 CDP 接管模式
 
-`launchMode = CDP` 且任务选项里给了 `cdp.endpoint`（例如 `http://127.0.0.1:9222`，也可以是隧道地址）时，浏览器生命周期从「Starter 自行启动」切换为「接管用户已启动的浏览器」：
+`launchMode = CDP` 且静态配置里给了 `cdp.endpoint`（例如 `http://127.0.0.1:9222`，也可以是隧道在服务端那一侧的回环端口）时，浏览器生命周期从「Starter 自行启动」切换为「接管已登录的浏览器」。端点只在一处声明，任务调用不再携带任何选址信息：
 
 ```java
-siteAdapter.search("耳机", 1, PlaywrightTaskOptions.cdp("http://10.1.2.3:19223"));
+PlaywrightStaticConfig.builder()
+        .launchMode(BrowserLaunchMode.CDP)
+        .cdp(CdpConfig.builder().endpoint("http://127.0.0.1:9222").build())
+        .build();
+
+siteAdapter.search("耳机", 1, PlaywrightTaskOptions.defaults());
 ```
 
-连接按端点缓存复用：同一端点第二次调用直接命中已有连接（实测首次握手约 8.5 秒，不缓存则每个请求都要付一次），不同端点各自一条独立连接，互不干扰。空闲 30 分钟回收，回收只断 WebSocket，客户浏览器与其标签页保持运行。
+连接建立后缓存复用：第二次调用直接命中已有连接（实测首次握手约 8.5 秒，不缓存则每个请求都要付一次）。单机只有一个端点，缓存里最多一条连接 —— 保留它是为了拿到「空闲 30 分钟回收」与「断线后自动重建」这两件行为。回收只断 WebSocket，浏览器与其标签页保持运行。
 
 | 维度 | 普通启动（LAUNCH） | CDP 接管（CDP） |
 | --- | --- | --- |
 | 浏览器进程 | `BrowserType.launch()` | 用户手动启动，框架 `connectOverCDP()` |
-| 生效参数 | `launch.*`（channel / executablePath / headless / args） | `PlaywrightTaskOptions.cdp`（endpoint / timeout / headers） |
+| 生效参数 | `launch.*`（channel / executablePath / headless / args） | `cdp`（endpoint / timeout / headers） |
 | 任务上下文 | 每次任务 `newContext()` | 复用被接管浏览器的现有上下文 |
 | 登录态 | `storageStatePath` 每次注入 | 来自浏览器本身，配置被忽略并告警 |
 | 页面释放 | 关闭独占 Context | 只关当前标签页，不动用户窗口 |

@@ -12,11 +12,11 @@ import java.util.Map;
  * CDP 接管参数：调试地址、连接超时、附加 HTTP 头。
  *
  * <p>对应 {@code BrowserType.ConnectOverCDPOptions}。这是「接管哪台浏览器」这件事的
- * <b>唯一</b>定义，静态配置与任务选项都复用它，避免两处各写一套同名字段。</p>
+ * <b>唯一</b>定义，避免各处各写一套同名字段。</p>
  *
  * <p>谁来决定用不用它：{@link PlaywrightStaticConfig#getLaunchMode()}。只有
- * {@link BrowserLaunchMode#CDP} 时才会从任务选项里读取本对象；{@link BrowserLaunchMode#LAUNCH}
- * 时即使传了也会被拒绝，而不是悄悄忽略。</p>
+ * {@link BrowserLaunchMode#CDP} 时才会从静态配置 {@link PlaywrightStaticConfig#getCdp()}
+ * 读取本对象；{@link BrowserLaunchMode#LAUNCH} 时即使给了也会在启动期被拒绝，而不是悄悄忽略。</p>
  */
 @Data
 @Builder
