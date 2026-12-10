@@ -1,9 +1,9 @@
 package com.ecommerce.data.service;
 
-import com.ecommerce.data.dto.DetailRequest;
-import com.ecommerce.data.dto.PagesDetailRequest;
-import com.ecommerce.data.dto.PagesRequest;
-import com.ecommerce.data.dto.SearchRequest;
+import com.ecommerce.data.domain.dto.DetailRequest;
+import com.ecommerce.data.domain.dto.PagesDetailRequest;
+import com.ecommerce.data.domain.dto.PagesRequest;
+import com.ecommerce.data.domain.dto.SearchRequest;
 import com.ecommerce.data.service.impl.TaobaoServiceImpl;
 import com.ecommerce.data.support.ExportSupport;
 import org.junit.jupiter.api.DisplayName;

@@ -1,4 +1,4 @@
-package com.ecommerce.data.vo;
+package com.ecommerce.data.domain.vo;
 
 import lombok.Builder;
 import lombok.Data;

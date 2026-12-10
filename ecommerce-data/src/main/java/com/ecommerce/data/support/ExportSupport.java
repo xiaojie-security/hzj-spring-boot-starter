@@ -1,7 +1,7 @@
 package com.ecommerce.data.support;
 
-import com.ecommerce.data.dto.ExportConfig;
-import com.ecommerce.data.vo.ExportVO;
+import com.ecommerce.data.domain.dto.ExportConfig;
+import com.ecommerce.data.domain.vo.ExportVO;
 import com.hzj.ecommerce.export.ExportFormat;
 import com.hzj.ecommerce.export.ExportManager;
 import com.hzj.ecommerce.export.ExportTable;

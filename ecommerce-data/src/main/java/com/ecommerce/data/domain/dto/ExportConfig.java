@@ -1,4 +1,4 @@
-package com.ecommerce.data.dto;
+package com.ecommerce.data.domain.dto;
 
 import lombok.Data;
 

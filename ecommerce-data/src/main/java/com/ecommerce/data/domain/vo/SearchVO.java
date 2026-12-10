@@ -1,4 +1,4 @@
-package com.ecommerce.data.vo;
+package com.ecommerce.data.domain.vo;
 
 import com.hzj.ecommerce.core.taobao.entity.TaobaoItem;
 import lombok.Builder;
