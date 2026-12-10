@@ -109,8 +109,12 @@ public class DesktopTaskNotifier implements TaskNotifier {
         if (!initialized.compareAndSet(false, true)) {
             return trayIcon;
         }
-        if (GraphicsEnvironment.isHeadless() || !SystemTray.isSupported()) {
-            log.warn("当前环境不支持系统托盘（headless 或无桌面会话），桌面通知不可用");
+        boolean traySupported = SystemTray.isSupported();
+        if (GraphicsEnvironment.isHeadless() || !traySupported) {
+            // 把两个状态都打出来：headless=true 是 JVM 启动参数问题（入口已自动改，除非被外部覆盖）；
+            // headless=false 但 tray=false 则是真的没有桌面会话（服务方式运行 / SSH / 容器）。
+            log.warn("当前环境不支持系统托盘（java.awt.headless={}, SystemTray.isSupported={}），桌面通知已降级为日志",
+                    System.getProperty("java.awt.headless"), traySupported);
             return null;
         }
         try {
