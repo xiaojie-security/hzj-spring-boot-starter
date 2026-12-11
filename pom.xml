@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.hzj</groupId>
+    <artifactId>hzj-parent</artifactId>
+    <version>1.0.0</version>
+    <packaging>pom</packaging>
+
+    <name>hzj-parent</name>
+    <!--
+        聚合工程：把仓库里互相依赖的 starter 收进同一个 reactor。
+
+        为什么要这个根 pom：各模块的 com.hzj.*:1.0.0 是私有 artifact，
+        公网仓库（阿里云/中央）都没有。没有聚合时，单独对某个模块执行 mvn package，
+        Maven 只能从本地仓库解析这些私有依赖——本地没有就报
+        "Could not find artifact in aliYunMaven"。有了聚合后，reactor 会按模块间依赖
+        自动排序，直接从源码构建依赖链，不再要求预先 mvn install。
+
+        这里只做「聚合」不做「继承」：各模块保持原有的 parent（例如 ecommerce-data
+        仍继承 spring-boot-starter-parent），不把根 pom 设为 parent，
+        以免破坏它们各自的 dependency management 与 plugin 配置。
+    -->
+
+    <!--
+        顺序仅为便于阅读，Maven 会依据模块间的 dependency 自动拓扑排序，
+        不依赖这里的书写顺序。
+    -->
+    <modules>
+        <!-- 基础公共库 -->
+        <module>hzj-common</module>
+
+        <!-- 采集链路：playwright → ecommerce-data-starter → 应用 / test-starter -->
+        <module>playwright-spring-boot-starter</module>
+        <module>ecommerce-data-spring-boot-starter</module>
+        <module>ecommerce-data</module>
+        <module>test-starter</module>
+
+        <!-- 其余独立 starter -->
+        <module>alipay-spring-boot-starter</module>
+        <module>aliyun-spring-boot-starter</module>
+        <module>amap-spring-boot-starter</module>
+        <module>elasticsearch-spring-boot-starter</module>
+        <module>kuaidi100-spring-boot-starter</module>
+        <module>redis-spring-boot-starter</module>
+        <module>wechat-spring-boot-starter</module>
+    </modules>
+</project>
