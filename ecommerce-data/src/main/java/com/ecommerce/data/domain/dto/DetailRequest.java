@@ -41,9 +41,8 @@ public class DetailRequest {
     private boolean fetchReviews = false;
 
     /**
-     * 评价条数上限，仅 {@link #fetchReviews} 为 true 时生效。
+     * 评价条数上限，仅 {@link #fetchReviews} 为 true 时生效。小于等于 0 表示不限（采到页面能滚出来的全部）。
      */
-    @Min(1)
     private int reviewLimit = 20;
 
     /**

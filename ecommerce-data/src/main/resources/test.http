@@ -67,10 +67,10 @@ Content-Type: application/json
 {
   "itemId": "1077813198009",
   "humanWaitSeconds": 90,
-  "fetchReviews": false,
-  "reviewLimit": 20,
-  "fetchParams": false,
-  "fetchDescImages": false,
+  "fetchReviews": true,
+  "reviewLimit": -1,
+  "fetchParams": true,
+  "fetchDescImages": true,
   "export": {
     "enabled": false,
     "format": "JSON",
