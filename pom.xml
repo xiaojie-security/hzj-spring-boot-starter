@@ -36,15 +36,15 @@
         <module>playwright-spring-boot-starter</module>
         <module>ecommerce-data-spring-boot-starter</module>
         <module>ecommerce-data</module>
-        <module>test-starter</module>
+<!--        <module>test-starter</module>-->
 
         <!-- 其余独立 starter -->
-        <module>alipay-spring-boot-starter</module>
-        <module>aliyun-spring-boot-starter</module>
-        <module>amap-spring-boot-starter</module>
-        <module>elasticsearch-spring-boot-starter</module>
-        <module>kuaidi100-spring-boot-starter</module>
-        <module>redis-spring-boot-starter</module>
-        <module>wechat-spring-boot-starter</module>
+<!--        <module>alipay-spring-boot-starter</module>-->
+<!--        <module>aliyun-spring-boot-starter</module>-->
+<!--        <module>amap-spring-boot-starter</module>-->
+<!--        <module>elasticsearch-spring-boot-starter</module>-->
+<!--        <module>kuaidi100-spring-boot-starter</module>-->
+<!--        <module>redis-spring-boot-starter</module>-->
+<!--        <module>wechat-spring-boot-starter</module>-->
     </modules>
 </project>
