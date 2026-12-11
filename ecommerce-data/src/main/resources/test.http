@@ -83,3 +83,10 @@ POST http://127.0.0.1:8080/api/v1/ecommerce/taobao/detail
 Content-Type: application/json
 
 {}
+
+### 6. 浏览器健康检查（GET，无入参）
+### 探测 playwright.static.config.cdp.endpoint 端口是否可用，返回浏览器信息
+### 成功：data.healthy=true，data.browser / protocolVersion / userAgent 有值
+### 失败：data.healthy=false，data.status 取值 NOT_CDP_MODE / CONNECTION_REFUSED /
+###       NOT_CDP_SERVICE / AUTH_FAILED / TIMEOUT / ERROR，data.error 给出排查建议
+GET http://127.0.0.1:8080/api/v1/ecommerce/health

@@ -5,7 +5,9 @@ import com.hzj.playwright.core.client.BrowserManager;
 import com.hzj.playwright.core.client.impl.DefaultBrowserManager;
 import com.hzj.playwright.core.guard.ActionGuard;
 import com.hzj.playwright.core.guard.DefaultActionGuard;
+import com.hzj.playwright.core.service.BrowserHealthService;
 import com.hzj.playwright.core.service.PlaywrightService;
+import com.hzj.playwright.core.service.impl.DefaultBrowserHealthService;
 import com.hzj.playwright.core.service.impl.DefaultPlaywrightService;
 import com.hzj.playwright.provider.PlaywrightRuntimeConfigProvider;
 import com.hzj.playwright.provider.PlaywrightStaticConfigProvider;
@@ -103,5 +105,20 @@ public class PlaywrightConfiguration {
     @Lazy
     public PlaywrightService playwrightService(BrowserManager browserManager) {
         return new DefaultPlaywrightService(browserManager);
+    }
+
+    /**
+     * 注册浏览器健康探测服务。
+     *
+     * <p>只依赖启动期静态配置，不触发 Playwright 驱动或浏览器启动，因此即使探测对象是
+     * 一台没起来的浏览器也能正常返回结构化结果。允许使用方自定义 Bean 覆盖。</p>
+     *
+     * @param staticConfig 启动期静态配置
+     * @return 健康探测服务
+     */
+    @Bean
+    @ConditionalOnMissingBean(BrowserHealthService.class)
+    public BrowserHealthService browserHealthService(PlaywrightStaticConfig staticConfig) {
+        return new DefaultBrowserHealthService(staticConfig);
     }
 }
