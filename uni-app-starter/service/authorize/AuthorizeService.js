@@ -1,6 +1,3 @@
-import ConfigService from '../config/ConfigService.js'
-import OperatingEnvironment from '../config/OperatingEnvironment.js'
-
 /**
  * uni-app 授权范围。
  */
@@ -29,7 +26,7 @@ export const AuthorizeScope = Object.freeze({
 
 /**
  * uni-app 用户授权服务。
- * <p>仅封装 uni.authorize。APP 与 H5 不支持该 API，调用时会直接抛出异常。</p>
+ * <p>仅封装 uni.authorize。运行环境不支持该 API 时调用会抛出异常。</p>
  */
 export default class AuthorizeService {
   /**
@@ -74,20 +71,15 @@ export default class AuthorizeService {
    * @returns {Boolean} 当前运行环境是否支持授权 API。
    */
   static isSupportedOperatingEnvironment() {
-    if (!ConfigService.isOperatingEnvironmentValid()) {
-      return false
-    }
-    const operatingEnvironment = ConfigService.getOperatingEnvironment()
-    return operatingEnvironment !== OperatingEnvironment.APP && operatingEnvironment !== OperatingEnvironment.H5
+    return typeof uni !== 'undefined' && typeof uni.authorize === 'function'
   }
 
   /**
    * 校验当前运行环境支持 uni.authorize。
    */
   static requireSupportedOperatingEnvironment() {
-    const operatingEnvironment = ConfigService.requireOperatingEnvironment()
-    if (operatingEnvironment === OperatingEnvironment.APP || operatingEnvironment === OperatingEnvironment.H5) {
-      throw new Error(`当前运行环境不支持 uni.authorize: ${operatingEnvironment}`)
+    if (!this.isSupportedOperatingEnvironment()) {
+      throw new Error('当前运行环境不支持 uni.authorize')
     }
   }
 

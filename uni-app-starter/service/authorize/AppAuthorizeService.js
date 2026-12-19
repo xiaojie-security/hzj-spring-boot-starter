@@ -1,5 +1,3 @@
-import ConfigService from '../config/ConfigService.js'
-import OperatingEnvironment from '../config/OperatingEnvironment.js'
 import permission from './common/permission.js'
 
 /**
@@ -212,13 +210,10 @@ export default class AppAuthorizeService {
   }
 
   /**
-   * 校验当前运行环境为 APP。
+   * 校验当前运行在 App 原生环境（5+ 运行时）。
    */
   static requireAppEnvironment() {
-    const operatingEnvironment = ConfigService.requireOperatingEnvironment()
-    if (operatingEnvironment !== OperatingEnvironment.APP) {
-      throw new Error(`App 原生授权服务仅支持 APP 运行环境: ${operatingEnvironment}`)
-    }
+    this.requirePlusRuntime()
   }
 
   /**
