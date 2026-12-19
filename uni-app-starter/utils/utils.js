@@ -21,22 +21,34 @@ export function formatNumberShow(num) {
     }
 }
 
-export function uuid() {
+/**
+ * 生成 UUID。
+ *
+ * @param {Boolean} [joined=true] 是否按 8-4-4-4-12 分段拼接；false 时返回 32 位连续字符串。
+ * @param {String} [separator='-'] 拼接字符，仅 joined 为 true 时生效。
+ * @returns {String} UUID 字符串。
+ */
+export function uuid(joined = true, separator = '-') {
+    let id
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-        return crypto.randomUUID()
-    }
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        id = crypto.randomUUID()
+    } else if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
         const values = crypto.getRandomValues(new Uint8Array(16))
         values[6] = (values[6] & 0x0f) | 0x40
         values[8] = (values[8] & 0x3f) | 0x80
         const hexadecimalValues = Array.from(values, (value) => value.toString(16).padStart(2, '0'))
-        return `${hexadecimalValues.slice(0, 4).join('')}-${hexadecimalValues.slice(4, 6).join('')}-${hexadecimalValues.slice(6, 8).join('')}-${hexadecimalValues.slice(8, 10).join('')}-${hexadecimalValues.slice(10, 16).join('')}`
+        id = `${hexadecimalValues.slice(0, 4).join('')}-${hexadecimalValues.slice(4, 6).join('')}-${hexadecimalValues.slice(6, 8).join('')}-${hexadecimalValues.slice(8, 10).join('')}-${hexadecimalValues.slice(10, 16).join('')}`
+    } else {
+        id = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
+            const randomValue = Math.floor(Math.random() * 16)
+            const value = character === 'x' ? randomValue : (randomValue & 0x03) | 0x08
+            return value.toString(16)
+        })
     }
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (character) => {
-        const randomValue = Math.floor(Math.random() * 16)
-        const value = character === 'x' ? randomValue : (randomValue & 0x03) | 0x08
-        return value.toString(16)
-    })
+    if (!joined) {
+        return id.replace(/-/g, '')
+    }
+    return separator === '-' ? id : id.replace(/-/g, separator)
 }
 
 
