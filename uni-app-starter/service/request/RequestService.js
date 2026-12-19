@@ -5,14 +5,15 @@ const DEFAULT_TIMEOUT = 10000
  * uni-app HTTP 请求服务（uni.request 纯二次封装）。
  * <p>只做两件事：合并配置（实例配置 + 方法配置）、调度 uni.request 并原样返回响应。</p>
  * <p>配置分两层：实例配置（create 时给定）与方法配置（每次调用的 options），方法配置优先。</p>
- * <p>不注入业务请求头、不解析业务码、不替换响应体，这些全部交给调用方处理。</p>
+ * <p>headers 支持传函数，每次请求前求值（可异步），用于动态生成 token 等请求头。</p>
+ * <p>不解析业务码、不替换响应体，这些全部交给调用方处理。</p>
  */
 export class RequestService {
   /**
    * @param {Object} [options] 实例默认配置。
    * @param {String} [options.baseUrl] 接口基础地址。
    * @param {Number} [options.timeout=10000] 请求超时时间，单位毫秒。
-   * @param {Object} [options.headers] 默认请求头。
+   * @param {Object|Function} [options.headers] 默认请求头；可为函数，每次请求时求值（支持异步）。
    * @param {Boolean} [options.logEnabled=false] 是否记录请求/响应日志。
    */
   constructor(options = {}) {
@@ -21,7 +22,7 @@ export class RequestService {
       timeout: DEFAULT_TIMEOUT,
       logEnabled: false,
       ...options,
-      headers: { ...(options.headers || {}) }
+      headers: typeof options.headers === 'function' ? options.headers : { ...(options.headers || {}) }
     }
   }
 
@@ -89,10 +90,11 @@ export class RequestService {
    * @param {Object} config 请求配置，必须包含 url。
    * @returns {Promise<Object>} uni.request 响应。
    */
-  request(config = {}) {
+  async request(config = {}) {
     requireObject(config, 'config', '请求配置')
     requireText(config.url, 'url', '请求配置')
-    return this.dispatchRequest(this.mergeConfig(config))
+    const mergedConfig = await this.mergeConfig(config)
+    return this.dispatchRequest(mergedConfig)
   }
 
   /**
@@ -125,16 +127,20 @@ export class RequestService {
 
   /**
    * 合并实例默认配置与本次请求配置（方法配置优先，headers 两层合并）。
+   * headers 支持函数：每次请求前求值，可同步可异步，函数接收本次请求配置。
    *
    * @param {Object} config 本次请求配置。
-   * @returns {Object} 合并后的请求配置。
+   * @returns {Promise<Object>} 合并后的请求配置。
    */
-  mergeConfig(config) {
+  async mergeConfig(config) {
     const defaults = this.defaults || {}
     const timeout = config.timeout ?? defaults.timeout ?? DEFAULT_TIMEOUT
     const baseUrl = config.baseUrl ?? defaults.baseUrl ?? ''
     const url = /^(https?|wss?):\/\//i.test(config.url) ? config.url : joinPath(baseUrl, config.url)
     const method = (config.method || defaults.method || 'GET').toUpperCase()
+    const context = { ...defaults, ...config, url, method, timeout }
+    const defaultHeaders = await resolveHeaders(defaults.headers, context)
+    const requestHeaders = await resolveHeaders(config.headers, context)
     return {
       ...defaults,
       ...config,
@@ -143,9 +149,9 @@ export class RequestService {
       timeout,
       logEnabled: config.logEnabled ?? defaults.logEnabled ?? false,
       headers: {
-        ...(defaults.headers || {}),
+        ...defaultHeaders,
         ...(defaults.header || {}),
-        ...(config.headers || {}),
+        ...requestHeaders,
         ...(config.header || {})
       }
     }
@@ -188,6 +194,21 @@ export class RequestService {
   }
 }
 
+
+/**
+ * 求值请求头：对象原样返回，函数则调用（支持异步），结果非对象时按空对象处理。
+ *
+ * @param {Object|Function|undefined} headers 请求头配置。
+ * @param {Object} context 本次请求上下文，作为函数参数传入。
+ * @returns {Promise<Object>} 求值后的请求头对象。
+ */
+async function resolveHeaders(headers, context) {
+  if (typeof headers === 'function') {
+    const resolved = await headers(context)
+    return resolved && typeof resolved === 'object' && !Array.isArray(resolved) ? resolved : {}
+  }
+  return headers || {}
+}
 
 /**
  * 拼接两个 URL 或路径片段，自动处理中间斜杠。
