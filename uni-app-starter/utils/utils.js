@@ -22,6 +22,63 @@ export function formatNumberShow(num) {
 }
 
 /**
+ * 日期格式化（支持 Date 对象、时间戳、日期字符串）。
+ *
+ * @param {Date|Number|String} value 日期值；数字小于 1e12 视为秒级时间戳。
+ * @param {String} [pattern='yyyy-MM-dd HH:mm:ss'] 格式模板，支持 yyyy/MM/dd/HH/mm/ss/SSS。
+ * @returns {String} 格式化后的日期文本，无效日期返回空字符串。
+ */
+export function formatDate(value, pattern = 'yyyy-MM-dd HH:mm:ss') {
+    if (value === null || value === undefined || value === '') {
+        return ''
+    }
+    let date
+    if (value instanceof Date) {
+        date = value
+    } else if (typeof value === 'number') {
+        date = new Date(value < 1e12 ? value * 1000 : value)
+    } else {
+        const text = String(value).trim()
+        date = new Date(text)
+        if (Number.isNaN(date.getTime())) {
+            // 部分平台无法解析横杠格式，降级为斜杠格式
+            date = new Date(text.replace(/-/g, '/'))
+        }
+    }
+    if (Number.isNaN(date.getTime())) {
+        return ''
+    }
+    const tokens = {
+        yyyy: String(date.getFullYear()),
+        MM: String(date.getMonth() + 1).padStart(2, '0'),
+        dd: String(date.getDate()).padStart(2, '0'),
+        HH: String(date.getHours()).padStart(2, '0'),
+        mm: String(date.getMinutes()).padStart(2, '0'),
+        ss: String(date.getSeconds()).padStart(2, '0'),
+        SSS: String(date.getMilliseconds()).padStart(3, '0')
+    }
+    return pattern.replace(/yyyy|MM|dd|HH|mm|ss|SSS/g, (token) => tokens[token])
+}
+
+/**
+ * 金额格式化（千分位 + 固定小数位 + 可选货币符号）。
+ *
+ * @param {Number|String|null|undefined} value 原始金额。
+ * @param {Number} [fractionDigits=2] 小数位数，0-20，超出范围按 2 处理。
+ * @param {String} [prefix=''] 货币符号前缀，如 '¥'。
+ * @returns {String} 格式化后的金额文本，无效值按 0 处理。
+ */
+export function formatAmount(value, fractionDigits = 2, prefix = '') {
+    const digits = Number.isInteger(fractionDigits) && fractionDigits >= 0 && fractionDigits <= 20 ? fractionDigits : 2
+    const number = Number(value)
+    const safeNumber = Number.isFinite(number) ? number : 0
+    const sign = safeNumber < 0 ? '-' : ''
+    const [integerPart, decimalPart] = Math.abs(safeNumber).toFixed(digits).split('.')
+    const grouped = integerPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    return `${sign}${prefix}${grouped}${decimalPart ? `.${decimalPart}` : ''}`
+}
+
+/**
  * 生成 UUID。
  *
  * @param {Boolean} [joined=true] 是否按 8-4-4-4-12 分段拼接；false 时返回 32 位连续字符串。
